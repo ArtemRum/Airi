@@ -1,0 +1,48 @@
+"""Управление async-сессиями SQLAlchemy и жизненным циклом SQLite."""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from sqlalchemy import event
+from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from companion.db.base import Base
+
+
+class Database:
+    def __init__(self, url: str) -> None:
+        parsed = make_url(url)
+        if parsed.get_backend_name() == "sqlite" and parsed.database not in (None, ":memory:"):
+            Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
+
+        self.engine = create_async_engine(url, echo=False)
+        self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        self._enable_sqlite_foreign_keys()
+
+    def _enable_sqlite_foreign_keys(self) -> None:
+        @event.listens_for(self.engine.sync_engine, "connect")
+        def _set_pragmas(dbapi_connection, _connection_record) -> None:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
+    async def init(self) -> None:
+        """Создаёт таблицы при первом запуске (MVP, без миграций)."""
+        async with self.engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+    async def close(self) -> None:
+        await self.engine.dispose()
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[AsyncSession]:
+        """Транзакционная сессия: commit при успехе, rollback при ошибке."""
+        async with self.session_factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise

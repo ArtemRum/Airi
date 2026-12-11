@@ -1,0 +1,29 @@
+"""Зависимости FastAPI: всё состояние приложения лежит в app.state."""
+
+from fastapi import Request, WebSocket
+
+from companion.core.config import Settings
+from companion.db.session import Database
+from companion.llm.protocol import LLMProvider
+from companion.services.chat import ChatService
+
+
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_database(request: Request) -> Database:
+    return request.app.state.database
+
+
+def get_provider(request: Request) -> LLMProvider:
+    return request.app.state.provider
+
+
+def get_chat_service(request: Request) -> ChatService:
+    return request.app.state.chat_service
+
+
+def get_ws_chat_service(websocket: WebSocket) -> ChatService:
+    """В dependency WebSocket-роута Request не доступен, только WebSocket."""
+    return websocket.app.state.chat_service

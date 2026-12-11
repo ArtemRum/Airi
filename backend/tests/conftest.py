@@ -1,0 +1,32 @@
+"""Общие фикстуры: временная БД и подменяемый LLM-провайдер."""
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from companion.core.config import Settings
+from companion.main import create_app
+from tests.fakes import FakeProvider
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return Settings(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'companion.db'}",
+        system_prompt="Ты — тестовый компаньон.",
+        health_check_timeout=0.2,
+    )
+
+
+@pytest.fixture
+def provider() -> FakeProvider:
+    return FakeProvider()
+
+
+@pytest.fixture
+def client(settings: Settings, provider: FakeProvider) -> Iterator[TestClient]:
+    app = create_app(settings, provider=provider)
+    with TestClient(app) as test_client:
+        yield test_client
