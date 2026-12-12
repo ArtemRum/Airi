@@ -35,5 +35,8 @@ def client(settings: Settings, provider: FakeProvider) -> Iterator[TestClient]:
 
 @pytest.fixture
 def voice_manager(settings: Settings) -> VoiceManager:
-    """Без голосовых моделей: оба провайдера недоступны."""
-    return VoiceManager(settings)
+    """Голосовые провайдеры принудительно отключены."""
+    test_settings = settings.model_copy(
+        update={"voice_enabled": False}
+    )
+    return VoiceManager(test_settings)

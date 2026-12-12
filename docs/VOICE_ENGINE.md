@@ -8,11 +8,13 @@ STT превращает речь в обычное сообщение, LLM от
 
 ```bash
 cd backend
-uv sync --extra voice-stt --extra voice-tts
+uv sync                                      # достаточно: группа voice в default-groups
+uv sync --extra voice-stt --extra voice-tts   # то же явными extras
 ```
 
-Без extras приложение запускается и работает в текстовом режиме. Повторный `uv sync`
-без `--extra` удалит голосовые пакеты из venv — это нормальное поведение uv.
+Голосовые runtime перечислены и в локальной группе `voice` (`default-groups = ["dev", "voice"]`),
+и в extras. Поэтому обычный `uv sync` больше не удаляет их. Без моделей приложение всё равно
+запускается и работает в текстовом режиме.
 
 Проверка установленных runtime:
 
@@ -136,6 +138,17 @@ cd backend
 PYTHONPATH=src uv run python ../scripts/voice_integration_check.py
 ```
 
+Проверка с реальными моделями (backend уже запущен с `.env`):
+
+```bash
+cd backend
+uv run python ../scripts/voice_real_check.py
+```
+
+В текущем окружении модели уже установлены в `backend/data/models/voice/`:
+`stt/` (small Zipformer RU) и `ru_RU-dmitri-medium.onnx{,.json}`. Файл `backend/.env`
+с путями создан локально и не попадает в Git.
+
 ## 7. Измеренные задержки (текущее окружение, CPU)
 
 Скрипт `voice_integration_check.py` с моделью `qwen3.5:4b` (`OLLAMA_THINK=false`):
@@ -152,6 +165,19 @@ PYTHONPATH=src uv run python ../scripts/voice_integration_check.py
 
 Первое аудио пришло на 1.8 с раньше окончания генерации — потоковый синтез работает.
 Значения зависят от компьютера; жёстких нормативов нет.
+
+После установки реальных моделей `voice_real_check.py` показал:
+
+| Метрика | Значение |
+|---|---|
+| STT короткой фразы из `test_wavs/1.wav` | 171 ms |
+| Первый аудиофрагмент реального Piper | 0.15 s после запуска синтеза |
+| Первый текстовый токен LLM | 8.13 s |
+| Первый аудиофрагмент в WebSocket | 8.62 s |
+| `chat.completed` | 9.07 s |
+| Сохранённый текст == произнесённому | да, `completed` |
+
+Реальная озвучка началась на 0.45 с раньше окончания генерации LLM.
 
 ## 8. Типичные проблемы
 

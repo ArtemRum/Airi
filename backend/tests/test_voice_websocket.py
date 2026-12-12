@@ -225,3 +225,79 @@ def test_text_mode_is_unchanged(settings: Settings) -> None:
         assert types == ["chat.started", "chat.delta", "chat.delta", "chat.completed"]
         messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()
         assert messages[1]["content"] == "Привет, мир!"
+
+
+
+def test_tts_failure_releases_connection_for_next_message(
+    settings: Settings,
+) -> None:
+    provider = FakeProvider(tokens=["Привет!"])
+    tts = FakeTTS(error=TTSSynthesisError("синтез недоступен"))
+
+    with TestClient(voice_client(settings, provider, tts)) as client:
+        session_id = new_session(client)
+
+        with client.websocket_connect("/api/v1/ws") as ws:
+            first_request_id = send_voice(ws, session_id)
+
+            while True:
+                event = ws.receive_json()
+
+                if (
+                    event["request_id"] == first_request_id
+                    and event["type"] in ("chat.completed", "chat.error")
+                ):
+                    terminal_event = event
+                    break
+
+            assert terminal_event["type"] == "chat.error"
+
+            second_request_id = str(uuid.uuid4())
+
+            ws.send_json({
+                "type": "chat.send",
+                "request_id": second_request_id,
+                "session_id": session_id,
+                "content": "Следующее сообщение",
+                "model": "fake-model:latest",
+                "response_mode": "text",
+            })
+
+            response = ws.receive_json()
+
+            # Освобождаем первую операцию, прежде чем проверять результат.
+            # Это необходимо для чистого завершения тестового WebSocket.
+            if response["type"] != "chat.started":
+                ws.send_json({
+                    "type": "chat.interrupt",
+                    "request_id": first_request_id,
+                })
+
+                while True:
+                    cleanup_event = ws.receive_json()
+
+                    if (
+                        cleanup_event["type"] == "chat.interrupted"
+                        and cleanup_event["request_id"] == first_request_id
+                    ):
+                        break
+
+            assert response["type"] == "chat.started"
+            assert response["request_id"] == second_request_id
+
+            while True:
+                event = ws.receive_json()
+
+                if (
+                    event["type"] == "chat.completed"
+                    and event["request_id"] == second_request_id
+                ):
+                    break
+                    
+            messages = client.get(
+                f"/api/v1/sessions/{session_id}/messages"
+            ).json()
+
+            assert messages[0]["status"] == "completed"
+            assert messages[1]["status"] == "failed"
+            assert messages[1]["content"] == ""

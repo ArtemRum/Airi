@@ -55,7 +55,8 @@ Airi/
 - Ограничение длины сообщения: 4000 символов (`MAX_MESSAGE_LENGTH`).
 - Ответ генерируется с `stream: true`; сохраняются все сообщения, включая failed.
 - Frontend не обращается к Ollama, STT или TTS напрямую — только к backend через `/api`.
-- Голосовые runtime — опциональные extras; при отсутствии моделей текстовый режим обязан работать.
+- Голосовые runtime — локальная группа `voice` в `default-groups` + опциональные extras;
+  при отсутствии моделей текстовый режим обязан работать.
 - Не добавлять заглушки для будущих подсистем (аватар, память, навыки, планировщик и т.д.).
 - Не усложнять без необходимости: никаких роутеров провайдеров, Alembic, микросервисов
   и абстракций «на всякий случай».
@@ -63,8 +64,7 @@ Airi/
 ## Команды запуска
 
 ```bash
-cd backend && uv sync                                   # текст
-cd backend && uv sync --extra voice-stt --extra voice-tts  # голос
+cd backend && uv sync   # dev + локальная группа voice (голосовые runtime)
 cd backend && uv run uvicorn companion.main:app --app-dir src --reload --host 127.0.0.1 --port 8000
 cd frontend && npm install
 cd frontend && npm run dev -- --host 127.0.0.1
@@ -83,8 +83,9 @@ cd frontend && npm run build
 ```
 
 Из корня: `make lint`, `make test`, `make build`.
-Интеграция: `cd backend && uv run python ../scripts/integration_check.py` и
-`PYTHONPATH=src uv run python ../scripts/voice_integration_check.py`.
+Интеграция: `cd backend && uv run python ../scripts/integration_check.py`,
+`PYTHONPATH=src uv run python ../scripts/voice_integration_check.py` (реальная LLM + тестовый TTS)
+и `uv run python ../scripts/voice_real_check.py` (реальные STT/TTS при наличии моделей).
 
 ## Правила работы с голосовыми моделями
 
