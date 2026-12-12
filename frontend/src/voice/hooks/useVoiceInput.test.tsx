@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatSocket } from '../../api/ws'
@@ -7,18 +7,34 @@ import { AudioCapture } from '../audio/audioCapture'
 import { useVoiceInput } from './useVoiceInput'
 
 vi.mock('../audio/audioCapture', () => {
+  
   class FakeAudioCapture {
     static instances: FakeAudioCapture[] = []
     static fail = false
     onLimit: (() => void) | null = null
     isRecording = false
+    onSpeechStart: (() => void) | null = null
+    onSpeechEnd: ((
+      recording: {
+        blob: Blob
+        sampleRate: number
+        durationMs: number
+      },
+    ) => void) | null = null
+
+    startArgs: unknown[] = []
 
     constructor() {
       FakeAudioCapture.instances.push(this)
     }
 
-    async start() {
-      if (FakeAudioCapture.fail) throw new Error('NotAllowedError')
+    async start(...args: unknown[]) {
+      this.startArgs = args
+
+      if (FakeAudioCapture.fail) {
+        throw new Error('NotAllowedError')
+      }
+
       this.isRecording = true
     }
 
@@ -34,6 +50,7 @@ vi.mock('../audio/audioCapture', () => {
     static async listDevices() {
       return []
     }
+    
   }
   return { AudioCapture: FakeAudioCapture }
 })
@@ -94,4 +111,152 @@ describe('useVoiceInput', () => {
     expect(useChatStore.getState().voiceState).toBe('error')
     expect(useChatStore.getState().voiceError).toContain('NotAllowedError')
   })
+  it('автоматически отправляет распознанную фразу в голосовой чат', async () => {
+    const { result } = renderHook(() => useVoiceInput())
+
+    await act(async () => {
+      await result.current.startHandsFree()
+    })
+
+    expect(useChatStore.getState().voiceState).toBe('recording')
+
+    const capture = (
+      AudioCapture as unknown as {
+        instances: Array<{
+          startArgs: unknown[]
+          onSpeechEnd: ((recording: {
+            blob: Blob
+            sampleRate: number
+            durationMs: number
+          }) => void) | null
+        }>
+      }
+    ).instances[0]
+
+    expect(capture.startArgs).toEqual([
+      undefined,
+      0,
+      { detectSpeech: true },
+    ])
+
+    expect(capture.onSpeechEnd).not.toBeNull()
+
+    await act(async () => {
+      capture.onSpeechEnd?.({
+        blob: new Blob(['audio']),
+        sampleRate: 16000,
+        durationMs: 1200,
+      })
+    })
+
+    await waitFor(() => {
+      expect(useChatStore.getState().recognizedText).toBe('Привет')
+    })
+
+    expect(useChatStore.getState().voiceState).toBe('processing')
+
+    const send = useChatStore.getState().socket!.send as ReturnType<typeof vi.fn>
+
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'chat.send',
+        content: 'Привет',
+        response_mode: 'voice',
+      }),
+    )
+  })
+  
+  it('возобновляет прослушивание после завершения ответа', async () => {
+    const { result } = renderHook(() => useVoiceInput())
+
+    await act(async () => {
+      await result.current.startHandsFree()
+    })
+
+    const captures = (
+      AudioCapture as unknown as {
+        instances: Array<{
+          startArgs: unknown[]
+          onSpeechEnd: ((recording: {
+            blob: Blob
+            sampleRate: number
+            durationMs: number
+          }) => void) | null
+        }>
+      }
+    ).instances
+
+    expect(captures).toHaveLength(1)
+
+    await act(async () => {
+      captures[0].onSpeechEnd?.({
+        blob: new Blob(['audio']),
+        sampleRate: 16000,
+        durationMs: 1200,
+      })
+    })
+
+    await waitFor(() => {
+      expect(useChatStore.getState().recognizedText).toBe('Привет')
+    })
+
+    // Имитируем завершение голосового воспроизведения.
+    await act(async () => {
+      useChatStore.setState({ voiceState: 'idle' })
+    })
+
+    await waitFor(() => {
+      expect(captures).toHaveLength(2)
+    })
+
+    expect(captures[1].startArgs).toEqual([
+      undefined,
+      0,
+      { detectSpeech: true },
+    ])
+
+    await act(async () => {
+      result.current.stopHandsFree()
+    })
+  })
+})
+
+it('interrupts Airi when speech starts during playback', async () => {
+  const sendInterrupt = vi.fn()
+
+  useChatStore.setState({
+    activeRequestId: 'request-1',
+    socket: {
+      send: vi.fn(() => true),
+      sendInterrupt,
+      close: vi.fn(),
+    } as unknown as ChatSocket,
+  })
+
+  const { result } = renderHook(() => useVoiceInput())
+
+  await act(async () => {
+    await result.current.startHandsFree()
+  })
+
+  const capture = (
+    AudioCapture as unknown as {
+      instances: Array<{
+        onSpeechStart: (() => void) | null
+      }>
+    }
+  ).instances[0]
+
+  await act(async () => {
+    useChatStore.setState({ voiceState: 'speaking' })
+  })
+
+  expect(capture.onSpeechStart).not.toBeNull()
+
+  await act(async () => {
+    capture.onSpeechStart?.()
+  })
+
+  expect(sendInterrupt).toHaveBeenCalledWith('request-1')
+  expect(useChatStore.getState().voiceState).toBe('recording')
 })
