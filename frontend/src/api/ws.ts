@@ -25,6 +25,7 @@ export class ChatSocket {
     this.handlers.onStatus('connecting')
 
     const socket = new WebSocket(socketUrl())
+    socket.binaryType = 'arraybuffer'
     this.socket = socket
 
     socket.onopen = () => {

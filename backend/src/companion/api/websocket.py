@@ -25,6 +25,7 @@ from companion.schemas.events import (
     VoiceUnavailablePayload,
 )
 from companion.services.chat import ChatService, to_error_event
+from companion.voice.errors import VoiceError
 from companion.voice.manager import VoiceManager
 from companion.voice.services.playback_tracker import PlaybackTracker
 from companion.voice.services.voice_output import EventWriter, VoiceOperation
@@ -170,10 +171,23 @@ class ActiveOperation:
         except Exception as exc:
             if self._voice is not None:
                 await self._voice.stop()
+
             if self._assistant_id is not None:
                 partial = self._voice.spoken_text if self._voice else ""
                 await self._messages.fail(self._assistant_id, partial)
-            await self._writer.event(to_error_event(self.request_id, exc))
+
+            if isinstance(exc, VoiceError):
+                error_event = ChatError(
+                    request_id=self.request_id,
+                    payload=ChatErrorPayload(
+                        code=exc.code,
+                        message=str(exc) or exc.code,
+                    ),
+                )
+            else:
+                error_event = to_error_event(self.request_id, exc)
+
+            await self._writer.event(error_event)
             self.done.set()
         finally:
             await asyncio.shield(events.aclose())

@@ -32,15 +32,16 @@
 
 ```bash
 cd backend
-uv sync                                   # базовый текстовый режим
-uv sync --extra voice-stt --extra voice-tts  # опциональные голосовые runtime
+uv sync                                   # ставит dev + локальную группу voice
+uv sync --extra voice-stt --extra voice-tts  # то же явными extras (опционально)
 
 cd ../frontend
 npm install
 ```
 
-`make setup` ставит базовые зависимости, `make setup-voice` — голосовые extras.
-Обратите внимание: `uv sync` без `--extra` удаляет голосовые пакеты из venv.
+`make setup` ставит обычным `uv sync`. Голосовые runtime занесены в локальную группу
+`voice` с `default-groups = ["dev", "voice"]`, поэтому обычный `uv sync` **не удаляет** их.
+В `project.optional-dependencies` они остаются для явной установки extras.
 
 ## Проверка Ollama и выбор модели
 
@@ -105,8 +106,12 @@ npm run build                            # production-сборка
 ```bash
 cd backend
 uv run python ../scripts/integration_check.py --model qwen3.5:4b
-PYTHONPATH=src uv run python ../scripts/voice_integration_check.py
+PYTHONPATH=src uv run python ../scripts/voice_integration_check.py   # реальная LLM + fake TTS
+uv run python ../scripts/voice_real_check.py                        # реальные STT/TTS + LLM
 ```
+
+Для `voice_real_check.py` backend должен быть запущен с `backend/.env` и установленными
+моделями; в текущем окружении они уже скачаны в `backend/data/models/voice/`.
 
 Второй скрипт использует реальную LLM и тестовый TTS только внутри скрипта: он проверяет
 потоковый конвейер, ACK, сохранение озвученного текста и замеряет задержки.
@@ -125,7 +130,7 @@ PYTHONPATH=src uv run python ../scripts/voice_integration_check.py
 | STT не распознаёт | Не та модель или sample rate | Проверьте `STT_MODEL_DIR` и WAV 16 kHz |
 | Микрофон не включается | Нет разрешения в браузере | Разрешите доступ для `127.0.0.1:5173` |
 | `No module named 'companion'` | Неверный каталог запуска | Используйте `--app-dir src` из `backend` |
-| Голосовые пакеты исчезли | `uv sync` без extras | `uv sync --extra voice-stt --extra voice-tts` |
+| Голосовые пакеты исчезли | Старый `uv.lock`/окружение до правки | `uv sync` (группа `voice` в `default-groups`) |
 
 ## Документация
 

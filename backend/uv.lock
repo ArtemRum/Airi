@@ -73,6 +73,7 @@ wheels = [
 name = "companion"
 version = "0.1.0"
 source = { virtual = "." }
+default-groups = ["dev", "voice"]
 dependencies = [
     { name = "aiosqlite" },
     { name = "fastapi" },
@@ -99,6 +100,10 @@ dev = [
     { name = "ruff" },
     { name = "websockets" },
 ]
+voice = [
+    { name = "piper-tts" },
+    { name = "sherpa-onnx" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -121,6 +126,10 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=0.25" },
     { name = "ruff", specifier = ">=0.8" },
     { name = "websockets", specifier = ">=14.0" },
+]
+voice = [
+    { name = "piper-tts", specifier = ">=1.9.1" },
+    { name = "sherpa-onnx", specifier = ">=2.0.4" },
 ]
 
 [[package]]

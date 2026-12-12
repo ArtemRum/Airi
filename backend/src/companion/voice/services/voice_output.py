@@ -8,8 +8,6 @@ from fastapi import WebSocket
 from pydantic import BaseModel
 
 from companion.schemas.events import (
-    ChatError,
-    ChatErrorPayload,
     VoiceAudioChunkMeta,
     VoiceAudioChunkPayload,
     VoiceSegmentEnd,
@@ -18,7 +16,7 @@ from companion.schemas.events import (
     VoiceSegmentStartedPayload,
 )
 from companion.voice.config import VoiceConfig
-from companion.voice.errors import VoiceError
+from companion.voice.errors import TTSSynthesisError, VoiceError
 from companion.voice.providers.tts_protocol import TTSProvider
 from companion.voice.services.playback_tracker import PlaybackTracker
 
@@ -64,6 +62,7 @@ class VoiceOperation:
         self._complete = asyncio.Event()
         self._ack_event = asyncio.Event()
         self._generation_finished = False
+        self._error: VoiceError | None = None
         self._in_flight = 0
         self._segment_bytes: dict[str, int] = {}
         self._settings = settings or {"speed": config.tts_speed, "volume": config.tts_volume}
@@ -72,10 +71,17 @@ class VoiceOperation:
     def spoken_text(self) -> str:
         return self._tracker.spoken_text
 
+    @property
+    def failed(self) -> bool:
+        return self._error is not None
+
     def start(self) -> None:
         self._worker = asyncio.create_task(self._run())
 
     def on_segment(self, text: str) -> str:
+        if self._error is not None:
+            return ""
+
         segment = self._tracker.add(text)
         self._queue.put_nowait((segment.id, text))
         return segment.id
@@ -90,10 +96,17 @@ class VoiceOperation:
 
     async def finish_generation(self) -> None:
         self._generation_finished = True
-        self._queue.put_nowait(None)
+
         if self._worker is not None:
+            if not self._worker.done() and self._error is None:
+                self._queue.put_nowait(None)
+
             await self._worker
+
         self._check_complete()
+
+        if self._error is not None:
+            raise self._error
 
     async def wait_completion(self) -> None:
         await self._complete.wait()
@@ -161,21 +174,10 @@ class VoiceOperation:
             except asyncio.CancelledError:
                 raise
             except VoiceError as exc:
-                await self._writer.event(
-                    ChatError(
-                        request_id=self._request_id,
-                        payload=ChatErrorPayload(code=exc.code, message=str(exc)),
-                    )
-                )
+                self._error = exc
             except Exception:
-                await self._writer.event(
-                    ChatError(
-                        request_id=self._request_id,
-                        payload=ChatErrorPayload(
-                            code="TTS_SYNTHESIS_FAILED",
-                            message="Не удалось синтезировать речь.",
-                        ),
-                    )
+                self._error = TTSSynthesisError(
+                    "Не удалось синтезировать речь."
                 )
             await self._writer.event(
                 VoiceSegmentEnd(
@@ -186,3 +188,13 @@ class VoiceOperation:
                     ),
                 )
             )
+            if self._error is not None:
+                self._stopped.set()
+
+                while not self._queue.empty():
+                    try:
+                        self._queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+
+                break

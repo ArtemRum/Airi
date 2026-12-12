@@ -40,4 +40,4 @@ class PlaybackTracker:
 
     @property
     def all_acknowledged(self) -> bool:
-        return bool(self._segments) and all(item.acknowledged for item in self._segments)
+        return all(item.acknowledged for item in self._segments)

@@ -80,9 +80,14 @@ export class AudioPlayer {
   }
 
   markSegmentEnd(segmentId: string): void {
-    const state = this.segments.get(segmentId)
-    if (!state) return
+    const state = this.segments.get(segmentId) ?? {
+      received: 0,
+      played: 0,
+      ended: false,
+    }
+
     state.ended = true
+    this.segments.set(segmentId, state)
     this.checkSegment(segmentId, state)
   }
 

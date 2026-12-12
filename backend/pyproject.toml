@@ -29,9 +29,16 @@ dev = [
     "ruff>=0.8",
     "websockets>=14.0",
 ]
+# Локально голосовые runtime нужны по умолчанию: обычный `uv sync` не должен их удалять.
+# В project.optional-dependencies они остаются для явной установки extras.
+voice = [
+    "sherpa-onnx>=2.0.4",
+    "piper-tts>=1.9.1",
+]
 
 [tool.uv]
 package = false
+default-groups = ["dev", "voice"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
