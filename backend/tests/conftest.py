@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from companion.core.config import Settings
 from companion.main import create_app
+from companion.voice.manager import VoiceManager
 from tests.fakes import FakeProvider
 
 
@@ -30,3 +31,9 @@ def client(settings: Settings, provider: FakeProvider) -> Iterator[TestClient]:
     app = create_app(settings, provider=provider)
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def voice_manager(settings: Settings) -> VoiceManager:
+    """Без голосовых моделей: оба провайдера недоступны."""
+    return VoiceManager(settings)

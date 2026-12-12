@@ -1,143 +1,136 @@
-# Airi — AI Companion ( фундамент )
+# Airi — AI Companion (Prototype 0.2, Voice Engine)
 
-Локальное desktop-ориентированное приложение для общения с языковой моделью через Ollama.
-Эта версия — **только фундамент**: текстовый чат, потоковые ответы, несколько разговоров
-и долговременное хранение истории в SQLite. Голос, аватар, память и навыки пока не реализованы
+Локальное приложение для общения с языковой моделью через Ollama. Текстовый чат и голосовой
+интерфейс используют один и тот же `ChatService`, одну историю в SQLite и один WebSocket.
+Аватар, долговременная память и автономные действия пока не реализованы
 (см. [ROADMAP.md](docs/ROADMAP.md)).
 
 ## Возможности текущей версии
 
-- Запуск локально на Linux, привязка backend только к `127.0.0.1`.
-- Получение списка моделей Ollama через `GET /api/tags`.
-- Выбор модели в интерфейсе.
-- Текстовый чат: сообщения уходят в backend, ответ приходит потоково через WebSocket.
-- Несколько разговоров: создание, переключение, удаление.
-- История сохраняется в SQLite и восстанавливается после перезапуска.
-- Статусы сообщений `pending` / `completed` / `failed`; ошибки генерации не теряют сообщение
-  пользователя и не оставляют «висящий» pending.
-- Приложение запускается и работает даже если Ollama недоступна (интерфейс показывает причину).
-- Автоматическое переподключение WebSocket после временного разрыва.
+- Запуск локально на Linux, backend слушает только `127.0.0.1`.
+- Список моделей Ollama и выбор модели в интерфейсе.
+- Текстовый чат с потоковым выводом ответа.
+- **Голосовой Push-to-Talk**: кнопка микрофона → запись → локальный STT → тот же ChatService.
+- **Потоковый TTS**: ответ разбивается на предложения и озвучивается по мере генерации,
+  не дожидаясь окончания LLM.
+- WebSocket-протокол с метаданными аудио, бинарными PCM16-фреймами и ACK после фактического
+  воспроизведения.
+- Ручное прерывание: в сохранённый текст попадают только полностью воспроизведённые предложения.
+- Несколько разговоров, история сохраняется в SQLite и восстанавливается после перезапуска.
+- Статусы сообщений: `pending`, `completed`, `failed`, `interrupted`.
+- Приложение работает без Ollama, без STT и без TTS: текстовый режим остаётся доступным.
 
 ## Требования
 
 - Python **3.12+** и [uv](https://docs.astral.sh/uv/)
-- Node.js **20+** и npm (проверено с Node 22 / npm 10)
-- Локальный [Ollama](https://ollama.com/) **0.40+** с хотя бы одной установленной моделью
-- Linux (в будущем планируется Windows; пути обрабатываются через `pathlib`)
+- Node.js **20+** и npm
+- Локальный [Ollama](https://ollama.com/) с установленной моделью
+- Для голоса: **sherpa-onnx** + русская STT-модель и **piper-tts** + русская голосовая модель
+  (устанавливаются вручную; см. [docs/VOICE_ENGINE.md](docs/VOICE_ENGINE.md))
 
 ## Установка зависимостей
 
 ```bash
 cd backend
-uv sync
+uv sync                                   # базовый текстовый режим
+uv sync --extra voice-stt --extra voice-tts  # опциональные голосовые runtime
 
 cd ../frontend
 npm install
 ```
 
-Отдельно можно выполнить `make setup` из корня проекта.
+`make setup` ставит базовые зависимости, `make setup-voice` — голосовые extras.
+Обратите внимание: `uv sync` без `--extra` удаляет голосовые пакеты из venv.
 
 ## Проверка Ollama и выбор модели
 
 ```bash
-ollama list                                   # установленные модели
-curl http://127.0.0.1:11434/api/tags          # то же через HTTP API
-ollama serve                                  # если сервер ещё не запущен
+ollama list
+curl http://127.0.0.1:11434/api/tags
+ollama serve              # если сервер не запущен
+ollama pull qwen3.5:4b    # только вручную, если модель нужна
 ```
 
-Если модель ещё не скачана, сделайте это вручную, например:
-
-```bash
-ollama pull qwen3.5:4b
-```
-
-Автоматическая загрузка больших моделей **не выполняется**.
-
-Настройки задаются в `backend/.env` (шаблон — [`.env.example`](.env.example)). Минимально
-достаточно стандартных значений. Reasoning-модели (например `qwen3.5:4b`) по умолчанию
-«думают» очень долго до первого токена, поэтому в конфиге по умолчанию
-`OLLAMA_THINK=false`. Если нужна цепочка рассуждений — выставьте `OLLAMA_THINK=true`
-и увеличьте `OLLAMA_TIMEOUT`.
+`OLLAMA_THINK=false` (по умолчанию) отключает долгие рассуждения reasoning-моделей:
+первый токен приходит быстрее. Настройки — в `backend/.env`, шаблон в [`.env.example`](.env.example).
 
 ## Запуск
 
-Backend (из каталога `backend`):
+Backend:
 
 ```bash
 cd backend
 uv run uvicorn companion.main:app --app-dir src --reload --host 127.0.0.1 --port 8000
 ```
 
-Frontend (из каталога `frontend`):
+Frontend:
 
 ```bash
 cd frontend
 npm run dev -- --host 127.0.0.1
 ```
 
-Откройте <http://127.0.0.1:5173>. Vite проксирует `/api` (включая WebSocket) на
-`http://127.0.0.1:8000`, поэтому браузер не обращается к Ollama напрямую.
+Откройте <http://127.0.0.1:5173>. Vite проксирует `/api`, включая WebSocket, на backend.
+Одной командой: `make dev` или `bash scripts/dev.sh`.
 
-Обе команды сразу: `make dev` или `bash scripts/dev.sh`.
-Остальные цели: `make backend`, `make frontend`, `make test`, `make lint`, `make build`.
+## Голосовой режим
+
+1. Установите голосовые extras и модели (инструкция — [docs/VOICE_ENGINE.md](docs/VOICE_ENGINE.md)).
+2. Задайте `STT_MODEL_DIR` и `TTS_MODEL_PATH` в `backend/.env`.
+3. Перезапустите backend и проверьте реальные статусы:
+   `curl http://127.0.0.1:8000/api/v1/voice/status`.
+4. В интерфейсе откройте «Голосовые настройки» → режим ответа «Голос» (или просто нажмите
+   кнопку микрофона). Первое нажатие начинает запись, второе — распознаёт и отправляет.
+5. Ответ появится текстом и начнёт озвучиваться по предложениям. Кнопка **Stop** прерывает
+   и генерацию, и воспроизведение; в историю попадёт только произнесённая часть.
+
+Если TTS не настроен, интерфейс показывает понятную причину, а текстовый диалог продолжает
+работать. Микрофон включается только по действию пользователя; записи не сохраняются на диск.
 
 ## Проверки и тесты
 
-Backend:
-
 ```bash
 cd backend
-uv run ruff check src tests          # lint
-uv run pytest -q                     # 21 тест, не требует Ollama и скачанных моделей
-```
+uv run ruff check src tests
+uv run pytest -q                         # 53 теста, не требуют моделей и микрофона
 
-Frontend:
-
-```bash
 cd frontend
-npm run typecheck                    # TypeScript
-npm test                             # Vitest + Testing Library
-npm run build                        # production-сборка
+npm run typecheck
+npm test                                 # Vitest
+npm run build                            # production-сборка
 ```
 
-Из корня: `make lint`, `make test`, `make build`.
-
-Интеграционная проверка с **реальной** Ollama (требует запущенный backend и модель):
+Интеграция с реальной Ollama:
 
 ```bash
 cd backend
 uv run python ../scripts/integration_check.py --model qwen3.5:4b
-# после перезапуска backend — проверка восстановления истории:
-uv run python ../scripts/integration_check.py --session <SESSION_ID> --verify-only
+PYTHONPATH=src uv run python ../scripts/voice_integration_check.py
 ```
+
+Второй скрипт использует реальную LLM и тестовый TTS только внутри скрипта: он проверяет
+потоковый конвейер, ACK, сохранение озвученного текста и замеряет задержки.
 
 ## Куда сохраняются данные
 
-По умолчанию — `backend/data/companion.db` (создаётся автоматически при первом запуске).
-Каталог `backend/data/`, `.env` и пользовательские БД исключены из Git.
-Схема создаётся через `metadata.create_all` — миграции (Alembic) пока не нужны.
+`backend/data/companion.db` создаётся автоматически. Голосовые модели лежат в
+`backend/data/models/voice/` и **не** попадают в Git. `.env`, БД и записи исключены из Git.
 
 ## Типичные проблемы
 
 | Симптом | Причина | Что делать |
 |---|---|---|
-| Баннер «Ollama недоступна» | Сервер Ollama не запущен | `ollama serve`, затем кнопка «Проверить снова» |
-| Интерфейс пишет «Нет моделей» | Модели не установлены | `ollama list`, при необходимости `ollama pull <model>` |
-| Ответ не появляется десятки секунд | Reasoning-модель генерирует thinking | Оставьте `OLLAMA_THINK=false` |
-| `No module named 'companion'` | Запуск не из каталога `backend` без `--app-dir src` | Используйте команду из раздела «Запуск» |
-| WebSocket не подключается | Backend не поднят или занят порт 8000 | Проверьте `curl http://127.0.0.1:8000/api/v1/health` |
-| Порт 5173 занят | Другой dev-сервер | `npm run dev -- --host 127.0.0.1 --port 5174` (измените `CORS_ORIGINS`) |
+| «Ollama недоступна» | Сервер не запущен | `ollama serve`, затем «Проверить снова» |
+| «TTS недоступен» | Не задан `TTS_MODEL_PATH` | Скачайте модель вручную и укажите путь |
+| STT не распознаёт | Не та модель или sample rate | Проверьте `STT_MODEL_DIR` и WAV 16 kHz |
+| Микрофон не включается | Нет разрешения в браузере | Разрешите доступ для `127.0.0.1:5173` |
+| `No module named 'companion'` | Неверный каталог запуска | Используйте `--app-dir src` из `backend` |
+| Голосовые пакеты исчезли | `uv sync` без extras | `uv sync --extra voice-stt --extra voice-tts` |
 
 ## Документация
 
-- [AGENTS.md](AGENTS.md) — постоянные инструкции для OpenCode
-- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — устройство приложения и потоки данных
-- [API.md](docs/API.md) — REST endpoints и WebSocket-события
-- [ROADMAP.md](docs/ROADMAP.md) — план дальнейшей разработки
-
-## Структура и отступления от рекомендуемой схемы
-
-Корень проекта — сам каталог `Airi`, а не вложенный `ai-companion/`: каталог уже является
-проектом, лишний уровень вложенности ничего не давал. Добавлены `api/deps.py`
-(общие зависимости FastAPI), `scripts/dev.sh` (одна команда запуска), integration-скрипт
-и frontend-тесты. Всё это описано в [ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- [AGENTS.md](AGENTS.md) — инструкции для OpenCode
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — архитектура и потоки данных
+- [VOICE_ENGINE.md](docs/VOICE_ENGINE.md) — установка моделей, лицензии, проверки
+- [API.md](docs/API.md) — REST и WebSocket, включая бинарные аудиофреймы
+- [ROADMAP.md](docs/ROADMAP.md) — план разработки

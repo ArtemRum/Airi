@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from collections.abc import AsyncIterator
+from typing import Literal, Protocol
 
 from companion.core.config import Settings
 from companion.db.repositories import MessageRepository, SessionRepository
@@ -19,6 +20,16 @@ from companion.schemas.events import (
     ChatStarted,
     ChatStartedPayload,
 )
+from companion.voice.services.sentence_buffer import SentenceBuffer
+
+
+class VoiceSink(Protocol):
+    """Минимальный контракт голосового вывода, не зависящий от WebSocket."""
+
+    def on_segment(self, text: str) -> str: ...
+
+    @property
+    def spoken_text(self) -> str: ...
 
 
 class ChatFlowError(Exception):
@@ -64,6 +75,8 @@ class ChatService:
         session_id: uuid.UUID,
         content: str,
         model: str,
+        response_mode: Literal["text", "voice"] = "text",
+        voice: VoiceSink | None = None,
     ) -> AsyncIterator[ChatEvent]:
         """Полный цикл генерации. Блокирует параллельные запросы в одной сессии."""
         if not content.strip():
@@ -72,6 +85,8 @@ class ChatService:
             raise MessageTooLongError("Сообщение слишком длинное.")
         if not model.strip():
             raise InvalidRequestError("Не выбрана модель.")
+        if response_mode == "voice" and voice is None:
+            raise InvalidRequestError("Голосовой вывод недоступен.")
 
         if await self._sessions.get(session_id) is None:
             raise SessionNotFoundError("Разговор не найден.")
@@ -102,7 +117,13 @@ class ChatService:
             )
 
             chunks: list[str] = []
+            buffer = SentenceBuffer()
             finished = False
+
+            def persisted_text() -> str:
+                # В голосовом режиме в БД попадает только произнесённая часть
+                return voice.spoken_text if voice is not None else "".join(chunks)
+
             try:
                 yield ChatStarted(
                     request_id=request_id,
@@ -120,13 +141,21 @@ class ChatService:
                         request_id=request_id,
                         payload=ChatDeltaPayload(content=token),
                     )
+                    if voice is not None:
+                        for segment in buffer.feed(token):
+                            voice.on_segment(segment)
+
+                if voice is not None:
+                    for segment in buffer.flush():
+                        voice.on_segment(segment)
 
                 full_content = "".join(chunks)
-                # shield: отмена клиента не должна прервать сохранение результата
-                await asyncio.shield(
-                    self._messages.complete(assistant_message.id, full_content, model)
-                )
-                await asyncio.shield(self._sessions.touch(session_id))
+                if voice is None:
+                    # shield: отмена клиента не должна прервать сохранение результата
+                    await asyncio.shield(
+                        self._messages.complete(assistant_message.id, full_content, model)
+                    )
+                    await asyncio.shield(self._sessions.touch(session_id))
                 finished = True
                 yield ChatCompleted(
                     request_id=request_id,
@@ -136,13 +165,15 @@ class ChatService:
                     ),
                 )
             except asyncio.CancelledError:
-                await asyncio.shield(self._messages.fail(assistant_message.id, "".join(chunks)))
+                await asyncio.shield(self._messages.fail(assistant_message.id, persisted_text()))
                 finished = True
                 raise
             except Exception:
-                await asyncio.shield(self._messages.fail(assistant_message.id, "".join(chunks)))
+                await asyncio.shield(self._messages.fail(assistant_message.id, persisted_text()))
                 finished = True
                 raise
             finally:
                 if not finished:
-                    await asyncio.shield(self._messages.fail(assistant_message.id, "".join(chunks)))
+                    await asyncio.shield(
+                        self._messages.fail(assistant_message.id, persisted_text())
+                    )

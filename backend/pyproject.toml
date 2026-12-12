@@ -11,6 +11,15 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.36",
     "aiosqlite>=0.20",
     "httpx>=0.28",
+    "python-multipart>=0.0.20",
+]
+
+[project.optional-dependencies]
+voice-stt = [
+    "sherpa-onnx>=2.0.4",
+]
+voice-tts = [
+    "piper-tts>=1.9.1",
 ]
 
 [dependency-groups]

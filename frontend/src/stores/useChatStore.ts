@@ -2,6 +2,8 @@ import { create } from 'zustand'
 
 import { api, ApiError } from '../api/client'
 import { ChatSocket } from '../api/ws'
+import { AudioPlayer } from '../voice/audio/audioPlayer'
+import type { VoiceState, VoiceStatus } from '../voice/types'
 import type {
   AppStatus,
   ChatEvent,
@@ -10,6 +12,7 @@ import type {
   Message,
   ModelInfo,
   OllamaStatus,
+  VoiceSettings,
 } from '../types'
 
 interface ChatState {
@@ -29,14 +32,33 @@ interface ChatState {
   localUserId: string | null
   socket: ChatSocket | null
 
+  responseMode: 'text' | 'voice'
+  activeResponseMode: 'text' | 'voice'
+  voiceState: VoiceState
+  voiceStatus: VoiceStatus | null
+  voiceError: string | null
+  recognizedText: string | null
+  voiceSettings: VoiceSettings
+  pendingAudioMeta: import('../voice/types').AudioChunkMeta | null
+  audioPlayer: AudioPlayer | null
+
   initialize: () => Promise<void>
   refreshOllama: () => Promise<void>
+  refreshVoiceStatus: () => Promise<void>
   newSession: () => Promise<string | null>
   selectSession: (id: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
   setModel: (model: string) => void
+  setResponseMode: (mode: 'text' | 'voice') => void
+  setVoiceSettings: (settings: Partial<VoiceSettings>) => void
+  setVoiceState: (state: VoiceState) => void
+  setVoiceError: (message: string | null) => void
+  setRecognizedText: (text: string | null) => void
   clearError: () => void
-  send: (content: string) => void
+  send: (content: string, mode?: 'text' | 'voice') => void
+  interrupt: () => void
+  ackSegment: (segmentId: string) => void
+  onBinary: (data: ArrayBuffer) => void
   onSocketStatus: (status: ConnectionStatus) => void
   onEvent: (event: ChatEvent) => void
 }
@@ -53,6 +75,22 @@ function patchMessage(messages: Message[], id: string, patch: Partial<Message>):
 
 function localId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`
+}
+
+function loadVoiceSettings(): VoiceSettings {
+  try {
+    const raw = localStorage.getItem('airi.voice.settings')
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<VoiceSettings>
+      return {
+        speed: typeof parsed.speed === 'number' ? parsed.speed : 1,
+        volume: typeof parsed.volume === 'number' ? parsed.volume : 1,
+      }
+    }
+  } catch {
+    // локальные настройки необязательны
+  }
+  return { speed: 1, volume: 1 }
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
@@ -72,17 +110,35 @@ export const useChatStore = create<ChatState>((set, get) => ({
   localUserId: null,
   socket: null,
 
+  responseMode: 'text',
+  activeResponseMode: 'text',
+  voiceState: 'idle',
+  voiceStatus: null,
+  voiceError: null,
+  recognizedText: null,
+  voiceSettings: loadVoiceSettings(),
+  pendingAudioMeta: null,
+  audioPlayer: null,
+
   initialize: async () => {
     if (get().initialized) return
     set({ initialized: true })
 
+    const audioPlayer = new AudioPlayer({
+      onSegmentPlayed: (segmentId) => get().ackSegment(segmentId),
+      onError: (message) => set({ voiceError: message }),
+    })
+    set({ audioPlayer })
+
     const socket = new ChatSocket({
       onStatus: (status) => get().onSocketStatus(status),
       onEvent: (event) => get().onEvent(event),
+      onBinary: (data) => get().onBinary(data),
     })
     set({ socket })
     socket.connect()
 
+    await get().refreshVoiceStatus()
     await get().refreshOllama()
 
     try {
@@ -122,6 +178,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
         model: null,
         error: errorMessage(error),
       })
+    }
+  },
+
+  refreshVoiceStatus: async () => {
+    try {
+      const status = await api.voiceStatus()
+      const ttsProblem = status.enabled && !status.tts.available
+      set({
+        voiceStatus: status,
+        voiceError: ttsProblem
+          ? `TTS недоступен: ${status.tts.detail ?? 'модель не настроена'}. Текстовый режим работает.`
+          : null,
+      })
+    } catch (error) {
+      set({ voiceStatus: null, voiceError: errorMessage(error) })
     }
   },
 
@@ -180,10 +251,30 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   setModel: (model) => set({ model }),
 
+  setResponseMode: (mode) => {
+    if (get().status === 'generating') return
+    set({ responseMode: mode, voiceState: 'idle' })
+  },
+
+  setVoiceSettings: (settings) => {
+    const next = { ...get().voiceSettings, ...settings }
+    try {
+      localStorage.setItem('airi.voice.settings', JSON.stringify(next))
+    } catch {
+      // localStorage может быть недоступен
+    }
+    set({ voiceSettings: next })
+  },
+
+  setVoiceState: (voiceState) => set({ voiceState }),
+  setVoiceError: (voiceError) => set({ voiceError }),
+  setRecognizedText: (recognizedText) => set({ recognizedText }),
+
   clearError: () => set({ error: null }),
 
-  send: (content) => {
+  send: (content, mode) => {
     const text = content.trim()
+    const responseMode = mode ?? get().responseMode
     const { activeSessionId, model, socket, status } = get()
     if (!text || !activeSessionId || !model || status === 'generating') return
 
@@ -215,6 +306,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       activeRequestId: requestId,
       activeAssistantId: assistantMessage.id,
       localUserId: userMessage.id,
+      activeResponseMode: responseMode,
+      voiceState: responseMode === 'voice' ? 'processing' : 'idle',
+      pendingAudioMeta: null,
     }))
 
     const sent = socket?.send({
@@ -223,9 +317,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       session_id: activeSessionId,
       content: text,
       model,
+      response_mode: responseMode,
+      voice_settings: responseMode === 'voice' ? get().voiceSettings : undefined,
     })
 
     if (!sent) {
+      get().audioPlayer?.stop()
       set((state) => ({
         messages: patchMessage(state.messages, assistantMessage.id, { status: 'failed' }),
         status: 'error',
@@ -233,13 +330,40 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeRequestId: null,
         activeAssistantId: null,
         localUserId: null,
+        voiceState: 'error',
       }))
     }
+  },
+
+  interrupt: () => {
+    const requestId = get().activeRequestId
+    if (!requestId) return
+    get().audioPlayer?.stop()
+    set({ pendingAudioMeta: null })
+    get().socket?.sendInterrupt(requestId)
+  },
+
+  ackSegment: (segmentId) => {
+    const requestId = get().activeRequestId
+    if (!requestId) return
+    get().socket?.send({
+      type: 'voice.playback.ack',
+      request_id: requestId,
+      payload: { segment_id: segmentId },
+    })
+  },
+
+  onBinary: (data) => {
+    const meta = get().pendingAudioMeta
+    if (!meta) return
+    void get().audioPlayer?.enqueue(meta, data)
+    set({ pendingAudioMeta: null })
   },
 
   onSocketStatus: (connection) => {
     set({ connection })
     if ((connection === 'disconnected' || connection === 'connecting') && get().status === 'generating') {
+      get().audioPlayer?.stop()
       const assistantId = get().activeAssistantId
       set((state) => ({
         messages: assistantId
@@ -250,6 +374,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         activeRequestId: null,
         activeAssistantId: null,
         localUserId: null,
+        voiceState: 'idle',
+        pendingAudioMeta: null,
       }))
     }
   },
@@ -291,6 +417,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         break
       }
       case 'chat.completed': {
+        // В голосовом режиме LLM закончила, но воспроизведение ещё может идти
+        if (get().activeResponseMode === 'voice') break
         set((state) => ({
           messages: patchMessage(state.messages, event.payload.message_id, {
             content: event.payload.content,
@@ -308,6 +436,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         break
       }
       case 'chat.error': {
+        get().audioPlayer?.stop()
         const id = get().activeAssistantId
         set((state) => ({
           messages: id
@@ -321,9 +450,62 @@ export const useChatStore = create<ChatState>((set, get) => ({
           activeRequestId: null,
           activeAssistantId: null,
           localUserId: null,
+          voiceState: 'error',
+          pendingAudioMeta: null,
         }))
         break
       }
+      case 'chat.interrupted': {
+        get().audioPlayer?.stop()
+        set((state) => ({
+          messages: patchMessage(state.messages, event.payload.message_id, {
+            content: event.payload.spoken_text,
+            status: 'interrupted',
+          }),
+          status: 'ready',
+          activeRequestId: null,
+          activeAssistantId: null,
+          localUserId: null,
+          voiceState: 'idle',
+          pendingAudioMeta: null,
+        }))
+        void api
+          .sessions()
+          .then((sessions) => set({ sessions }))
+          .catch(() => undefined)
+        break
+      }
+      case 'voice.segment.started':
+        set({ voiceState: 'speaking' })
+        break
+      case 'voice.audio_chunk':
+        set({ pendingAudioMeta: event.payload })
+        break
+      case 'voice.segment.end':
+        get().audioPlayer?.markSegmentEnd(event.payload.segment_id)
+        break
+      case 'voice.playback.finished': {
+        set((state) => ({
+          messages: patchMessage(state.messages, event.payload.message_id, {
+            content: event.payload.spoken_text,
+            status: 'completed',
+          }),
+          status: 'ready',
+          activeRequestId: null,
+          activeAssistantId: null,
+          localUserId: null,
+          voiceState: 'idle',
+          pendingAudioMeta: null,
+        }))
+        void api
+          .sessions()
+          .then((sessions) => set({ sessions }))
+          .catch(() => undefined)
+        break
+      }
+      case 'voice.unavailable':
+        set({ voiceError: `${event.payload.code}: ${event.payload.message}` })
+        break
     }
   },
 }))

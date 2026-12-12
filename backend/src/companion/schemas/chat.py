@@ -46,9 +46,14 @@ class MessageRead(BaseModel):
     session_id: uuid.UUID
     role: Literal["user", "assistant"]
     content: str
-    status: Literal["pending", "completed", "failed"]
+    status: Literal["pending", "completed", "failed", "interrupted"]
     model: str | None
     created_at: datetime
+
+
+class VoiceSettingsRequest(BaseModel):
+    speed: float = Field(default=1.0, ge=0.25, le=4.0)
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
 
 
 class ChatSendRequest(BaseModel):
@@ -57,3 +62,5 @@ class ChatSendRequest(BaseModel):
     session_id: uuid.UUID
     content: str = Field(min_length=1, max_length=MAX_MESSAGE_LENGTH)
     model: str = Field(min_length=1, max_length=200)
+    response_mode: Literal["text", "voice"] = "text"
+    voice_settings: VoiceSettingsRequest | None = None

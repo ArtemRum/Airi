@@ -1,8 +1,11 @@
-.PHONY: setup backend frontend test lint build dev
+.PHONY: setup setup-voice backend frontend test lint build dev
 
 setup:
 	cd backend && uv sync
 	cd frontend && npm install
+
+setup-voice:
+	cd backend && uv sync --extra voice-stt --extra voice-tts
 
 backend:
 	cd backend && uv run uvicorn companion.main:app --app-dir src --reload --host 127.0.0.1 --port 8000

@@ -1,4 +1,4 @@
-# Архитектура Airi (этап 1 — Foundation + Text Chat)
+# Архитектура Airi (Prototype 0.2 — Foundation + Voice Engine)
 
 ## Общая схема
 
@@ -14,6 +14,15 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
                             repositories      httpx (stream: true)
                                   │                │
                             SQLite (aiosqlite)   Ollama 127.0.0.1:11434
+```
+
+Голосовой контур (поверх того же чата):
+
+```text
+Браузер: AudioWorklet → WAV PCM16 → POST /voice/transcribe → STT
+       → распознанный текст → chat.send(response_mode=voice) → ChatService → Ollama
+       → chat.delta → SentenceBuffer → TTS → voice.audio_chunk + binary PCM16
+       → AudioPlayer → voice.playback.ack → фиксация произнесённого текста в SQLite
 ```
 
 Приложение — модульный монолит. Backend и frontend запускаются отдельными процессами;
@@ -147,6 +156,47 @@ HTTP-обработчики и WebSocket не строят SQL-запросы.
 2. Выбирается последний разговор, загружаются его сообщения из `/sessions/{id}/messages`.
 3. SQLite-файл не удаляется при перезапуске; история доступна сразу.
 
+## Voice Engine
+
+### Backend
+
+- `voice/config.py` — `VoiceConfig` из общих `Settings`, все пути через `pathlib`.
+- `voice/manager.py` — единственный владелец STT/TTS: создаёт провайдеров один раз в
+  `lifespan`, хранит причины недоступности и закрывает их при остановке. Отсутствие модели
+  или опционального пакета не останавливает приложение.
+- `voice/providers/stt_protocol.py`, `tts_protocol.py` — интерфейсы; реальные реализации
+  `sherpa_stt.py` (offline transducer) и `piper_tts.py` (`PiperVoice.synthesize`).
+- `voice/audio/wav.py` валидирует PCM16 mono, лимиты 60 с / 10 МБ;
+  `processing.py` делает реальный ресэмплинг и нормализацию int16 → float32.
+- `voice/services/sentence_buffer.py` выделяет предложения по `.!?` и `\n`, не разбивает
+  десятичные числа и сокращения, ограничивает длину сегмента.
+- `voice/services/voice_output.py`: `EventWriter` сериализует все отправки в WebSocket,
+  `VoiceOperation` держит очередь сегментов (bounded), порядок фрагментов и backpressure
+  по суммарному объёму аудио в полёте. Синтез Piper выполняется через `asyncio.to_thread`.
+- `voice/services/playback_tracker.py` хранит ACK-и подтверждённые сегменты.
+- REST: `/voice/status` (реальные проверки) и `/voice/transcribe` (multipart WAV).
+- `ChatService.generate` получил необязательные `response_mode` и `voice`: в голосовом
+  режиме полный текст **не** записывается в БД, а по токенам отдаётся в SentenceBuffer.
+
+### Frontend
+
+- `voice/audio/audioCapture.ts`: `getUserMedia` только по кнопке, AudioWorklet, накопление
+  PCM-блоков, WAV 16 kHz, автостоп по лимиту, полное освобождение tracks/AudioContext.
+- `voice/audio/audioPlayer.ts`: PCM16 → `AudioBuffer`, планирование через
+  `AudioContext.currentTime`, последовательная очередь, ACK только после `onended`.
+- `voice/hooks/*` и `voice/components/*`: Push-to-Talk, реальные статусы STT/TTS/микрофона,
+  выбор устройства, скорость/громкость, переключение текстового и голосового режима.
+- `chat.send` расширен полями `response_mode` и `voice_settings`; скорость и громкость
+  реально передаются в Piper, а не только отображаются в UI.
+
+### Прерывание
+
+`chat.interrupt` → `VoiceOperation.stop()` отменяет синтез и очищает очередь →
+`PlaybackTracker.spoken_text` фиксируется в `messages.content` со статусом `interrupted`
+→ `chat.interrupted` заставляет UI убрать непроизнесённую часть. Повторный interrupt
+идемпотентен. Разрыв WebSocket обрабатывается так же. Если TTS недоступен, backend
+отправляет `voice.unavailable` и продолжает обычный текстовый ответ.
+
 ## Принятые решения и отступления
 
 - Корень проекта — каталог `Airi`, а не вложенный `ai-companion/`.
@@ -156,4 +206,12 @@ HTTP-обработчики и WebSocket не строят SQL-запросы.
 - Для frontend-тестов используется Vitest + Testing Library; исходно выбранная версия
   Vitest 2 конфликтовала с Vite 6, поэтому используется Vitest 5.
 - Zustand признан необходимым для обработки событий WebSocket и общего состояния зон UI.
-- `scripts/integration_check.py` и `scripts/dev.sh` добавлены для проверки и запуска.
+- `scripts/integration_check.py`, `scripts/voice_integration_check.py` и `scripts/dev.sh`
+  добавлены для проверки и запуска.
+- В голосовой протокол добавлено событие `voice.playback.finished`: без него frontend не знал бы,
+  когда подтверждённый ответ можно пометить завершённым. `chat.completed` по-прежнему
+  означает только окончание генерации LLM.
+- `voice/manager.py` и `voice/errors.py` добавлены сверх рекомендуемой структуры: первый
+  инкапсулирует жизненный цикл провайдеров, второй даёт единые коды ошибок для REST/WS.
+- `python-multipart` добавлен в обязательные зависимости, чтобы endpoint транскрипции
+  работал даже без голосовых extras.

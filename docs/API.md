@@ -1,4 +1,4 @@
-# API Airi v1
+# API Airi v1 (текст + голос)
 
 Base URL backend: `http://127.0.0.1:8000`. Префикс всех endpoints — `/api/v1`.
 Frontend в dev-режиме обращается к тому же префиксу на `127.0.0.1:5173`
@@ -97,6 +97,52 @@ Frontend в dev-режиме обращается к тому же префик�
 
 Удаляет разговор и все его сообщения. Ответ — 204. Для несуществующего id — 404.
 
+### GET /api/v1/voice/status
+
+Реальные проверки голосовых подсистем:
+
+```json
+{
+  "enabled": true,
+  "stt": {
+    "available": true,
+    "provider": "sherpa_onnx",
+    "model": "data/models/voice/stt",
+    "detail": null
+  },
+  "tts": {
+    "available": false,
+    "provider": "piper",
+    "model": null,
+    "detail": "TTS_MODEL_PATH не задан."
+  },
+  "max_recording_seconds": 60,
+  "max_upload_mb": 10
+}
+```
+
+### POST /api/v1/voice/transcribe
+
+`multipart/form-data`, поле `file` — WAV PCM16 mono (до 60 с и 10 МБ по умолчанию).
+Ответ:
+
+```json
+{
+  "success": true,
+  "data": {
+    "text": "Привет, как дела?",
+    "language": "ru",
+    "duration_ms": 2400,
+    "processing_time_ms": 350
+  },
+  "error": null
+}
+```
+
+Коды ошибок: `STT_NOT_CONFIGURED` (503), `STT_MODEL_NOT_FOUND` (503),
+`INVALID_AUDIO_FORMAT` (400), `AUDIO_TOO_LONG` (413), `AUDIO_TOO_LARGE` (413),
+`STT_FAILED` (422), `EMPTY_TRANSCRIPTION` (422).
+
 ## WebSocket /api/v1/ws
 
 Все сообщения — JSON. У одной операции (`request_id`) сохраняются все порождённые
@@ -110,9 +156,14 @@ Frontend в dev-режиме обращается к тому же префик�
   "request_id": "9fea8045-0afe-41cf-b18c-0da45bcd28f0",
   "session_id": "939e70fb-7d74-44c2-9001-2f1d4f2edfba",
   "content": "Привет! Как дела?",
-  "model": "qwen3.5:4b"
+  "model": "qwen3.5:4b",
+  "response_mode": "text",
+  "voice_settings": {"speed": 1.0, "volume": 1.0}
 }
 ```
+
+`response_mode` по умолчанию `text`; `voice_settings` необязателен и используется только
+в голосовом режиме. Старые клиенты без этих полей работают как раньше.
 
 ### Исходящие события
 
@@ -182,7 +233,102 @@ Frontend в dev-режиме обращается к тому же префик�
 
 - Одна активная генерация на WebSocket-соединение и одна на сессию.
 - Все события операции несут один и тот же `request_id`.
-- При отключении клиента генерация отменяется; ассистент получает статус `failed`,
-  пользовательское сообщение остаётся сохранённым.
+- При отключении клиента генерация отменяется; в текстовом режиме ассистент получает статус
+  `failed`, в голосовом — `interrupted` с подтверждённым текстом. Сообщение пользователя
+  остаётся сохранённым.
 - Ошибки провайдера не останавливают backend и не закрывают WebSocket.
-- Frontend не отправляет запросы в Ollama напрямую.
+- Frontend не отправляет запросы в Ollama, STT или TTS напрямую.
+
+## Голосовое расширение WebSocket
+
+### Frontend → Backend
+
+```json
+{"type": "chat.interrupt", "request_id": "9fea8045-..."}
+```
+
+```json
+{
+  "type": "voice.playback.ack",
+  "request_id": "9fea8045-...",
+  "payload": {"segment_id": "f6ad1f4e-..."}
+}
+```
+
+ACK отправляется **только после фактического воспроизведения** всех фрагментов сегмента.
+
+### Backend → Frontend
+
+Начало синтеза сегмента:
+
+```json
+{
+  "type": "voice.segment.started",
+  "request_id": "9fea8045-...",
+  "payload": {"segment_id": "f6ad1f4e-...", "text": "Привет!"}
+}
+```
+
+Метаданные перед каждым бинарным фреймом:
+
+```json
+{
+  "type": "voice.audio_chunk",
+  "request_id": "9fea8045-...",
+  "payload": {
+    "segment_id": "f6ad1f4e-...",
+    "chunk_index": 0,
+    "sample_format": "pcm_s16le",
+    "sample_rate": 22050,
+    "channels": 1
+  }
+}
+```
+
+Сразу за этим событием следует **бинарный WebSocket-фрейм** с PCM16 little-endian.
+`chunk_index` для сегмента начинается с нуля; порядок фрагментов сохраняется.
+
+Завершение передачи сегмента:
+
+```json
+{
+  "type": "voice.segment.end",
+  "request_id": "9fea8045-...",
+  "payload": {"segment_id": "f6ad1f4e-...", "chunk_count": 3}
+}
+```
+
+`chat.completed` означает только окончание генерации LLM, но не окончание воспроизведения.
+Когда все сегменты подтверждены ACK-ами, backend отправляет:
+
+```json
+{
+  "type": "voice.playback.finished",
+  "request_id": "9fea8045-...",
+  "payload": {
+    "message_id": "29ee1863-...",
+    "spoken_text": "Привет! Как дела?",
+    "status": "completed"
+  }
+}
+```
+
+При ручном прерывании:
+
+```json
+{
+  "type": "chat.interrupted",
+  "request_id": "9fea8045-...",
+  "payload": {
+    "message_id": "29ee1863-...",
+    "spoken_text": "Привет!",
+    "status": "interrupted"
+  }
+}
+```
+
+`spoken_text` содержит только полностью произнесённые и подтверждённые предложения;
+именно он сохраняется в SQLite. Команда `chat.interrupt` идемпотентна.
+
+Если TTS не настроен, backend отправляет `voice.unavailable` с кодом `TTS_NOT_CONFIGURED`
+и продолжает обычный текстовый ответ. WebSocket остаётся открытым.

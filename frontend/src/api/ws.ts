@@ -1,8 +1,9 @@
-import type { ChatEvent, ChatSendMessage, ConnectionStatus } from '../types'
+import type { ChatEvent, ConnectionStatus, OutgoingMessage } from '../types'
 
 interface SocketHandlers {
   onStatus: (status: ConnectionStatus) => void
   onEvent: (event: ChatEvent) => void
+  onBinary: (data: ArrayBuffer) => void
 }
 
 function socketUrl(): string {
@@ -32,8 +33,13 @@ export class ChatSocket {
     }
 
     socket.onmessage = (message) => {
+      if (message.data instanceof ArrayBuffer) {
+        this.handlers.onBinary(message.data)
+        return
+      }
+      if (typeof message.data !== 'string') return
       try {
-        const event = JSON.parse(String(message.data)) as ChatEvent
+        const event = JSON.parse(message.data) as ChatEvent
         if (event && typeof event.type === 'string') this.handlers.onEvent(event)
       } catch {
         // игнорируем некорректные события от сервера
@@ -53,10 +59,14 @@ export class ChatSocket {
     }
   }
 
-  send(message: ChatSendMessage): boolean {
+  send(message: OutgoingMessage): boolean {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false
     this.socket.send(JSON.stringify(message))
     return true
+  }
+
+  sendInterrupt(requestId: string): boolean {
+    return this.send({ type: 'chat.interrupt', request_id: requestId })
   }
 
   close(): void {

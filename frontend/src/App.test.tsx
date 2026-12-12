@@ -22,6 +22,15 @@ describe('App', () => {
       activeAssistantId: null,
       localUserId: null,
       socket: null,
+      responseMode: 'text',
+      activeResponseMode: 'text',
+      voiceState: 'idle',
+      voiceStatus: null,
+      voiceError: null,
+      recognizedText: null,
+      voiceSettings: { speed: 1, volume: 1 },
+      pendingAudioMeta: null,
+      audioPlayer: null,
     })
   })
 
@@ -32,6 +41,8 @@ describe('App', () => {
     await waitFor(() => expect(screen.getByText('Начните разговор')).toBeInTheDocument())
     expect(screen.getByText('AI Companion')).toBeInTheDocument()
     expect(screen.getByLabelText('Модель')).toBeInTheDocument()
+    expect(screen.getByLabelText('Начать запись')).toBeInTheDocument()
+    expect(screen.getByLabelText('Состояние голосового интерфейса')).toBeInTheDocument()
     expect(screen.getAllByText('Новый разговор').length).toBeGreaterThan(1)
   })
 

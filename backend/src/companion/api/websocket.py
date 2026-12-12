@@ -1,4 +1,4 @@
-"""WebSocket-канал чата: одно активное событие генерации на соединение."""
+"""WebSocket чата: текст, голос, прерывание и подтверждение воспроизведения."""
 
 import asyncio
 import json
@@ -7,12 +7,31 @@ import uuid
 from fastapi import APIRouter, Depends, WebSocket
 from pydantic import ValidationError
 
-from companion.api.deps import get_ws_chat_service
+from companion.api.deps import get_ws_chat_service, get_ws_voice_manager
+from companion.db.repositories import MessageRepository
 from companion.schemas.chat import ChatSendRequest
-from companion.schemas.events import ChatError, ChatErrorPayload, ChatEvent
+from companion.schemas.events import (
+    ChatCompleted,
+    ChatError,
+    ChatErrorPayload,
+    ChatInterrupted,
+    ChatInterruptedPayload,
+    ChatInterruptRequest,
+    ChatStarted,
+    PlaybackAckRequest,
+    VoicePlaybackFinished,
+    VoicePlaybackFinishedPayload,
+    VoiceUnavailable,
+    VoiceUnavailablePayload,
+)
 from companion.services.chat import ChatService, to_error_event
+from companion.voice.manager import VoiceManager
+from companion.voice.services.playback_tracker import PlaybackTracker
+from companion.voice.services.voice_output import EventWriter, VoiceOperation
 
 router = APIRouter(prefix="/api/v1")
+
+Incoming = ChatSendRequest | ChatInterruptRequest | PlaybackAckRequest
 
 
 def _error(request_id: uuid.UUID, code: str, message: str) -> dict:
@@ -22,14 +41,196 @@ def _error(request_id: uuid.UUID, code: str, message: str) -> dict:
     ).model_dump(mode="json")
 
 
+def _parse(raw: str) -> Incoming:
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Ожидается JSON-объект.")
+    match data.get("type"):
+        case "chat.send":
+            return ChatSendRequest.model_validate(data)
+        case "chat.interrupt":
+            return ChatInterruptRequest.model_validate(data)
+        case "voice.playback.ack":
+            return PlaybackAckRequest.model_validate(data)
+        case _:
+            raise ValueError("Неизвестный тип события.")
+
+
+class ActiveOperation:
+    """Одна активная генерация на соединение."""
+
+    def __init__(
+        self,
+        *,
+        request: ChatSendRequest,
+        service: ChatService,
+        messages: MessageRepository,
+        writer: EventWriter,
+        manager: VoiceManager,
+    ) -> None:
+        self.request = request
+        self.request_id = request.request_id
+        self._service = service
+        self._messages = messages
+        self._writer = writer
+        self._manager = manager
+        self._voice: VoiceOperation | None = None
+        self._tracker: PlaybackTracker | None = None
+        self._assistant_id: uuid.UUID | None = None
+        self.interrupted = False
+        self.done = asyncio.Event()
+        self.task: asyncio.Task | None = None
+
+    @property
+    def is_voice(self) -> bool:
+        return self._voice is not None
+
+    def start(self) -> None:
+        self.task = asyncio.create_task(self._run())
+
+    async def _on_progress(self, text: str) -> None:
+        if self._assistant_id is not None:
+            await self._messages.set_status(self._assistant_id, "pending", text)
+
+    async def _run(self) -> None:
+        response_mode = self.request.response_mode
+        if response_mode == "voice" and not self._manager.tts_ready:
+            await self._writer.event(
+                VoiceUnavailable(
+                    request_id=self.request_id,
+                    payload=VoiceUnavailablePayload(
+                        code="TTS_NOT_CONFIGURED",
+                        message=self._manager.tts_error or "TTS недоступен.",
+                    ),
+                )
+            )
+            response_mode = "text"
+
+        if response_mode == "voice" and self._manager.tts is not None:
+            self._tracker = PlaybackTracker()
+            self._voice = VoiceOperation(
+                request_id=self.request_id,
+                writer=self._writer,
+                tts=self._manager.tts,
+                tracker=self._tracker,
+                config=self._manager.config,
+                on_progress=self._on_progress,
+                settings=(
+                    self.request.voice_settings.model_dump()
+                    if self.request.voice_settings is not None
+                    else None
+                ),
+            )
+            self._voice.start()
+
+        events = self._service.generate(
+            request_id=self.request_id,
+            session_id=self.request.session_id,
+            content=self.request.content,
+            model=self.request.model,
+            response_mode=response_mode,
+            voice=self._voice,
+        )
+        completed_event: ChatCompleted | None = None
+        try:
+            async for event in events:
+                if isinstance(event, ChatStarted):
+                    self._assistant_id = event.payload.assistant_message_id
+                if isinstance(event, ChatCompleted) and self._voice is not None:
+                    # LLM уже закончила, но все голосовые события должны уйти первыми
+                    completed_event = event
+                    continue
+                await self._writer.event(event)
+
+            if self._voice is not None:
+                await self._voice.finish_generation()
+                if completed_event is not None:
+                    await self._writer.event(completed_event)
+                if not self.interrupted:
+                    await self._voice.wait_completion()
+                if not self.interrupted and self._assistant_id is not None:
+                    spoken = self._voice.spoken_text
+                    await self._messages.set_status(self._assistant_id, "completed", spoken)
+                    await self._writer.event(
+                        VoicePlaybackFinished(
+                            request_id=self.request_id,
+                            payload=VoicePlaybackFinishedPayload(
+                                message_id=self._assistant_id,
+                                spoken_text=spoken,
+                            ),
+                        )
+                    )
+            self.done.set()
+        except asyncio.CancelledError:
+            if self._voice is not None:
+                await self._voice.stop()
+            await self._finalize_interrupted()
+            self.done.set()
+            raise
+        except Exception as exc:
+            if self._voice is not None:
+                await self._voice.stop()
+            if self._assistant_id is not None:
+                partial = self._voice.spoken_text if self._voice else ""
+                await self._messages.fail(self._assistant_id, partial)
+            await self._writer.event(to_error_event(self.request_id, exc))
+            self.done.set()
+        finally:
+            await asyncio.shield(events.aclose())
+
+    async def ack(self, segment_id: str) -> None:
+        if self._voice is not None and not self.interrupted:
+            await self._voice.ack(segment_id)
+
+    async def interrupt(self) -> None:
+        if self.interrupted or self.done.is_set():
+            return  # идемпотентность
+        self.interrupted = True
+        await self._stop_tasks()
+        await self._finalize_interrupted()
+        await self._writer.event(
+            ChatInterrupted(
+                request_id=self.request_id,
+                payload=ChatInterruptedPayload(
+                    message_id=self._assistant_id or uuid.uuid4(),
+                    spoken_text=self._voice.spoken_text if self._voice else "",
+                ),
+            )
+        )
+        self.done.set()
+
+    async def cancel(self) -> None:
+        """Отключение клиента: отменить всё и зафиксировать произнесённое."""
+        if self.done.is_set():
+            return
+        self.interrupted = True
+        await self._stop_tasks()
+        await self._finalize_interrupted()
+        self.done.set()
+
+    async def _stop_tasks(self) -> None:
+        if self._voice is not None:
+            await self._voice.stop()
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+
+    async def _finalize_interrupted(self) -> None:
+        if self._assistant_id is not None:
+            spoken = self._voice.spoken_text if self._voice else ""
+            await self._messages.set_status(self._assistant_id, "interrupted", spoken)
+
+
 @router.websocket("/ws")
 async def chat_websocket(
     websocket: WebSocket,
     service: ChatService = Depends(get_ws_chat_service),
+    manager: VoiceManager = Depends(get_ws_voice_manager),
 ) -> None:
     await websocket.accept()
-
-    queue: asyncio.Queue[str | None] = asyncio.Queue()
+    writer = EventWriter(websocket)
+    messages = MessageRepository(websocket.app.state.database)
+    incoming: asyncio.Queue[tuple[str, str | None] | None] = asyncio.Queue()
     disconnected = asyncio.Event()
 
     async def receive_loop() -> None:
@@ -40,78 +241,98 @@ async def chat_websocket(
                     break
                 text = message.get("text")
                 if text is not None:
-                    queue.put_nowait(text)
+                    incoming.put_nowait(("text", text))
         except Exception:
-            # отключение клиента или closing handshake
             pass
         finally:
             disconnected.set()
-            queue.put_nowait(None)
+            incoming.put_nowait(None)
 
     receiver = asyncio.create_task(receive_loop())
-    generation: asyncio.Task | None = None
+    active: ActiveOperation | None = None
+    pending: tuple[str, str | None] | None = None
 
-    async def run_generation(request: ChatSendRequest) -> None:
-        events = service.generate(
-            request_id=request.request_id,
-            session_id=request.session_id,
-            content=request.content,
-            model=request.model,
-        )
-        try:
-            async for event in events:
-                await websocket.send_json(event.model_dump(mode="json"))
-        finally:
-            # закрываем генератор даже при отмене, чтобы статус в БД не завис
-            await asyncio.shield(events.aclose())
+    async def next_message() -> tuple[str, str | None] | None:
+        nonlocal pending
+        if pending is not None:
+            value = pending
+            pending = None
+            return value
+        return await incoming.get()
 
     try:
         while True:
-            raw = await queue.get()
-            if raw is None:
+            message = await next_message()
+            if message is None:
                 break
+            _, raw = message
+            if raw is None:
+                continue
 
             try:
-                request = ChatSendRequest.model_validate(json.loads(raw))
-            except (json.JSONDecodeError, ValidationError) as exc:
-                await websocket.send_json(
-                    _error(uuid.uuid4(), "INVALID_MESSAGE", f"Некорректное сообщение: {exc}")
-                )
+                request = _parse(raw)
+            except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+                await writer.event(_error(uuid.uuid4(), "INVALID_MESSAGE", str(exc)))
                 continue
 
-            if generation is not None and not generation.done():
-                await websocket.send_json(
-                    _error(request.request_id, "SESSION_BUSY", "Уже идёт генерация ответа.")
+            if isinstance(request, ChatSendRequest):
+                if active is not None and not active.done.is_set():
+                    await writer.event(
+                        _error(request.request_id, "SESSION_BUSY", "Уже идёт генерация ответа.")
+                    )
+                    continue
+                active = ActiveOperation(
+                    request=request,
+                    service=service,
+                    messages=messages,
+                    writer=writer,
+                    manager=manager,
                 )
-                continue
+                active.start()
+            elif isinstance(request, ChatInterruptRequest):
+                if active is not None and active.request_id == request.request_id:
+                    await active.interrupt()
+                    active = None
+            elif isinstance(request, PlaybackAckRequest):
+                if active is not None and active.request_id == request.request_id:
+                    await active.ack(request.payload.segment_id)
 
-            generation = asyncio.create_task(run_generation(request))
-            while True:
+            while active is not None and not active.done.is_set():
+                get_task = asyncio.create_task(incoming.get())
                 watcher = asyncio.create_task(disconnected.wait())
                 done, _ = await asyncio.wait(
-                    {generation, watcher},
+                    {active.task, get_task, watcher},
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 watcher.cancel()
 
                 if disconnected.is_set():
-                    generation.cancel()
-                    await asyncio.gather(generation, return_exceptions=True)
+                    if not get_task.done():
+                        get_task.cancel()
+                    await active.cancel()
                     return
 
-                if generation in done:
+                if active.task in done:
+                    if not get_task.done():
+                        get_task.cancel()
                     try:
-                        await generation
+                        await active.task
                     except asyncio.CancelledError:
                         pass
                     except Exception as exc:
-                        error_event: ChatEvent = to_error_event(request.request_id, exc)
-                        await websocket.send_json(error_event.model_dump(mode="json"))
-                    generation = None
+                        await writer.event(to_error_event(active.request_id, exc))
+                    active = None
+                    break
+
+                if get_task in done:
+                    received = get_task.result()
+                    if received is None:
+                        await active.cancel()
+                        return
+                    pending = received
                     break
     finally:
-        if generation is not None and not generation.done():
-            generation.cancel()
-            await asyncio.gather(generation, return_exceptions=True)
+        if active is not None and not active.done.is_set():
+            await active.cancel()
         receiver.cancel()
         await asyncio.gather(receiver, return_exceptions=True)

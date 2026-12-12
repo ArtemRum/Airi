@@ -49,7 +49,102 @@ class ChatError(BaseModel):
     payload: ChatErrorPayload
 
 
+class VoiceSegmentStartedPayload(BaseModel):
+    segment_id: str
+    text: str
+
+
+class VoiceSegmentStarted(BaseModel):
+    type: Literal["voice.segment.started"] = "voice.segment.started"
+    request_id: uuid.UUID
+    payload: VoiceSegmentStartedPayload
+
+
+class VoiceAudioChunkPayload(BaseModel):
+    segment_id: str
+    chunk_index: int
+    sample_format: str
+    sample_rate: int
+    channels: int
+
+
+class VoiceAudioChunkMeta(BaseModel):
+    type: Literal["voice.audio_chunk"] = "voice.audio_chunk"
+    request_id: uuid.UUID
+    payload: VoiceAudioChunkPayload
+
+
+class VoiceSegmentEndPayload(BaseModel):
+    segment_id: str
+    chunk_count: int
+
+
+class VoiceSegmentEnd(BaseModel):
+    type: Literal["voice.segment.end"] = "voice.segment.end"
+    request_id: uuid.UUID
+    payload: VoiceSegmentEndPayload
+
+
+class VoicePlaybackFinishedPayload(BaseModel):
+    message_id: uuid.UUID
+    spoken_text: str
+    status: Literal["completed"] = "completed"
+
+
+class VoicePlaybackFinished(BaseModel):
+    type: Literal["voice.playback.finished"] = "voice.playback.finished"
+    request_id: uuid.UUID
+    payload: VoicePlaybackFinishedPayload
+
+
+class ChatInterruptedPayload(BaseModel):
+    message_id: uuid.UUID
+    spoken_text: str
+    status: Literal["interrupted"] = "interrupted"
+
+
+class ChatInterrupted(BaseModel):
+    type: Literal["chat.interrupted"] = "chat.interrupted"
+    request_id: uuid.UUID
+    payload: ChatInterruptedPayload
+
+
+class VoiceUnavailablePayload(BaseModel):
+    code: str
+    message: str
+
+
+class VoiceUnavailable(BaseModel):
+    type: Literal["voice.unavailable"] = "voice.unavailable"
+    request_id: uuid.UUID
+    payload: VoiceUnavailablePayload
+
+
+class ChatInterruptRequest(BaseModel):
+    type: Literal["chat.interrupt"] = "chat.interrupt"
+    request_id: uuid.UUID
+
+
+class PlaybackAckPayload(BaseModel):
+    segment_id: str
+
+
+class PlaybackAckRequest(BaseModel):
+    type: Literal["voice.playback.ack"] = "voice.playback.ack"
+    request_id: uuid.UUID
+    payload: PlaybackAckPayload
+
+
 ChatEvent = Annotated[
-    ChatStarted | ChatDelta | ChatCompleted | ChatError,
+    ChatStarted
+    | ChatDelta
+    | ChatCompleted
+    | ChatError
+    | VoiceSegmentStarted
+    | VoiceAudioChunkMeta
+    | VoiceSegmentEnd
+    | VoicePlaybackFinished
+    | ChatInterrupted
+    | VoiceUnavailable,
     Field(discriminator="type"),
 ]

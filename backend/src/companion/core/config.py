@@ -37,6 +37,22 @@ class Settings(BaseSettings):
         ]
     )
 
+    # Голосовой интерфейс (опциональные зависимости и модели)
+    voice_enabled: bool = True
+    stt_provider: str = "sherpa_onnx"
+    stt_model_dir: str = "./data/models/voice/stt"
+    stt_language: str = "ru"
+    stt_num_threads: int = 2
+    stt_sample_rate: int = 16000
+    tts_provider: str = "piper"
+    tts_model_path: str = ""
+    tts_voice_name: str = "default"
+    tts_speed: float = 1.0
+    tts_volume: float = 1.0
+    voice_max_recording_seconds: int = 60
+    voice_max_upload_mb: int = 10
+    voice_max_audio_queue_bytes: int = 8_000_000
+
 
 @lru_cache
 def get_settings() -> Settings:

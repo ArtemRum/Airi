@@ -8,12 +8,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from companion.api.routes import router as api_router
+from companion.api.voice_routes import router as voice_router
 from companion.api.websocket import router as ws_router
 from companion.core.config import Settings, get_settings
 from companion.db.session import Database
 from companion.llm.ollama import OllamaProvider
 from companion.llm.protocol import LLMError, LLMProvider, ModelNotFoundError, OllamaUnavailableError
 from companion.services.chat import ChatFlowError, ChatService, SessionNotFoundError
+from companion.voice.errors import VoiceError
+from companion.voice.manager import VoiceManager
 
 
 @asynccontextmanager
@@ -33,8 +36,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.provider = provider
     app.state.chat_service = ChatService(database, provider, settings)
 
+    voice_manager: VoiceManager = app.state.voice_manager or VoiceManager(settings)
+    app.state.voice_manager = voice_manager
+
     yield
 
+    await voice_manager.aclose()
     await provider.aclose()
     await database.close()
 
@@ -44,6 +51,7 @@ def create_app(
     *,
     database: Database | None = None,
     provider: LLMProvider | None = None,
+    voice_manager: VoiceManager | None = None,
 ) -> FastAPI:
     """Фабрика приложения: позволяет подменять БД и провайдера в тестах."""
     settings = settings or get_settings()
@@ -52,6 +60,7 @@ def create_app(
     app.state.settings = settings
     app.state.database = database
     app.state.provider = provider
+    app.state.voice_manager = voice_manager
 
     app.add_middleware(
         CORSMiddleware,
@@ -62,6 +71,7 @@ def create_app(
     )
 
     app.include_router(api_router)
+    app.include_router(voice_router)
     app.include_router(ws_router)
 
     @app.exception_handler(ModelNotFoundError)
@@ -89,6 +99,20 @@ def create_app(
     async def session_not_found(_request: Request, exc: ChatFlowError) -> JSONResponse:
         return JSONResponse(
             status_code=404,
+            content={"detail": {"code": exc.code, "message": str(exc)}},
+        )
+
+    @app.exception_handler(VoiceError)
+    async def voice_error(_request: Request, exc: VoiceError) -> JSONResponse:
+        status_code = {
+            "INVALID_AUDIO_FORMAT": 400,
+            "AUDIO_TOO_LONG": 413,
+            "AUDIO_TOO_LARGE": 413,
+            "EMPTY_TRANSCRIPTION": 422,
+            "STT_FAILED": 422,
+        }.get(exc.code, 503)
+        return JSONResponse(
+            status_code=status_code,
             content={"detail": {"code": exc.code, "message": str(exc)}},
         )
 

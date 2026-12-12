@@ -8,8 +8,13 @@
 - Backend: FastAPI + async SQLAlchemy 2 + aiosqlite, слой репозиториев отделён от HTTP.
 - Frontend: React + TypeScript + Vite + Tailwind CSS, состояние — Zustand.
 - Единственный провайдер LLM — локальный Ollama за интерфейсом `LLMProvider`.
-- Обмен событиями чата — WebSocket `/api/v1/ws`; REST используется для health, моделей
-  и управления разговорами.
+- Голос — это интерфейс к тому же `ChatService`, а не отдельный чат-бот:
+  STT → `chat.send` → LLM → SentenceBuffer → TTS → WebSocket → AudioPlayer.
+- STT и TTS скрыты за `STTProvider` / `TTSProvider`; реализации загружают модели один раз
+  на процесс, inference выполняется вне event loop.
+- История голосового ответа содержит только подтверждённые ACK-ом предложения.
+- Обмен событиями чата и аудио — WebSocket `/api/v1/ws`; REST используется для health,
+  моделей, управления разговорами, `/voice/status` и `/voice/transcribe`.
 - Источник истины для истории — SQLite. Backend не доверяет клиенту при сохранении сообщений.
 
 ## Структура каталогов
@@ -25,14 +30,16 @@ Airi/
 │   │   ├── db/                  # base.py, models.py, session.py, repositories.py
 │   │   ├── llm/                 # protocol.py, ollama.py
 │   │   ├── schemas/             # chat.py, events.py
-│   │   └── services/chat.py     # оркестрация генерации
+│   │   ├── services/chat.py     # оркестрация генерации
+│   │   └── voice/               # config.py, manager.py, providers/, services/, audio/
 │   └── tests/
 ├── frontend/
 │   ├── src/{api,components,stores,types,test}/
+│   ├── src/voice/{audio,components,hooks,types}/
 │   ├── vite.config.ts           # прокси /api -> backend, включая WS
 │   └── package.json
-├── docs/{ARCHITECTURE,ROADMAP,API}.md
-├── scripts/{dev.sh,integration_check.py}
+├── docs/{ARCHITECTURE,ROADMAP,API,VOICE_ENGINE}.md
+├── scripts/{dev.sh,integration_check.py,voice_integration_check.py}
 └── Makefile
 ```
 
@@ -47,15 +54,17 @@ Airi/
 - Pydantic-схемы validate входящие и исходящие сообщения; `request_id` сквозной для событий.
 - Ограничение длины сообщения: 4000 символов (`MAX_MESSAGE_LENGTH`).
 - Ответ генерируется с `stream: true`; сохраняются все сообщения, включая failed.
-- Frontend не обращается к Ollama напрямую — только к backend через `/api`.
-- Не добавлять заглушки для будущих подсистем (STT, TTS, аватар, память, навыки и т.д.).
+- Frontend не обращается к Ollama, STT или TTS напрямую — только к backend через `/api`.
+- Голосовые runtime — опциональные extras; при отсутствии моделей текстовый режим обязан работать.
+- Не добавлять заглушки для будущих подсистем (аватар, память, навыки, планировщик и т.д.).
 - Не усложнять без необходимости: никаких роутеров провайдеров, Alembic, микросервисов
   и абстракций «на всякий случай».
 
 ## Команды запуска
 
 ```bash
-cd backend && uv sync
+cd backend && uv sync                                   # текст
+cd backend && uv sync --extra voice-stt --extra voice-tts  # голос
 cd backend && uv run uvicorn companion.main:app --app-dir src --reload --host 127.0.0.1 --port 8000
 cd frontend && npm install
 cd frontend && npm run dev -- --host 127.0.0.1
@@ -74,6 +83,18 @@ cd frontend && npm run build
 ```
 
 Из корня: `make lint`, `make test`, `make build`.
+Интеграция: `cd backend && uv run python ../scripts/integration_check.py` и
+`PYTHONPATH=src uv run python ../scripts/voice_integration_check.py`.
+
+## Правила работы с голосовыми моделями
+
+- Модели Sherpa/Piper скачиваются **вручную**, не автоматически и не попадают в Git.
+- Каталог `backend/data/models/voice/` и файл `.env` игнорируются Git.
+- Одна модель STT загружается один раз при старте (`STT_MODEL_DIR`), одна модель TTS —
+  через `TTS_MODEL_PATH`; повторной загрузки на запрос быть не должно.
+- Лицензия runtime не равна лицензии голосовой модели: фиксируйте обе в
+  `docs/VOICE_ENGINE.md` перед использованием новой модели.
+- Тесты используют fake/mock провайдеры; реальный микрофон и модели в CI не нужны.
 
 ## Правила работы с репозиторием
 

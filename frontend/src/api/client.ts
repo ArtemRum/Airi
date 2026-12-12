@@ -4,6 +4,7 @@ import type {
   Message,
   ModelInfo,
 } from '../types'
+import type { TranscriptionResponse, VoiceStatus } from '../voice/types'
 
 const BASE_URL = '/api/v1'
 
@@ -18,9 +19,10 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const isForm = init?.body instanceof FormData
   const response = await fetch(`${BASE_URL}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers: isForm ? init?.headers : { 'Content-Type': 'application/json', ...init?.headers },
   })
 
   if (!response.ok) {
@@ -50,4 +52,13 @@ export const api = {
     }),
   deleteSession: (id: string) => request<void>(`/sessions/${id}`, { method: 'DELETE' }),
   messages: (sessionId: string) => request<Message[]>(`/sessions/${sessionId}/messages`),
+  voiceStatus: () => request<VoiceStatus>('/voice/status'),
+  transcribe: (blob: Blob) => {
+    const form = new FormData()
+    form.append('file', blob, 'speech.wav')
+    return request<TranscriptionResponse>('/voice/transcribe', {
+      method: 'POST',
+      body: form,
+    })
+  },
 }

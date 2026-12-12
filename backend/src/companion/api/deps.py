@@ -6,6 +6,7 @@ from companion.core.config import Settings
 from companion.db.session import Database
 from companion.llm.protocol import LLMProvider
 from companion.services.chat import ChatService
+from companion.voice.manager import VoiceManager
 
 
 def get_settings(request: Request) -> Settings:
@@ -27,3 +28,15 @@ def get_chat_service(request: Request) -> ChatService:
 def get_ws_chat_service(websocket: WebSocket) -> ChatService:
     """В dependency WebSocket-роута Request не доступен, только WebSocket."""
     return websocket.app.state.chat_service
+
+
+def get_voice_manager(request: Request) -> VoiceManager:
+    return request.app.state.voice_manager
+
+
+def get_ws_voice_manager(websocket: WebSocket) -> VoiceManager:
+    return websocket.app.state.voice_manager
+
+
+def get_database_from_request(request: Request) -> Database:
+    return request.app.state.database

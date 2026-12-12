@@ -56,6 +56,22 @@ beforeEach(() => {
           ollama: { available: true, base_url: 'http://127.0.0.1:11434' },
         })
       }
+      if (url.includes('/voice/status')) {
+        return response({
+          enabled: true,
+          stt: { available: true, provider: 'sherpa_onnx', model: 'stt', detail: null },
+          tts: { available: true, provider: 'piper', model: 'voice.onnx', detail: null },
+          max_recording_seconds: 60,
+          max_upload_mb: 10,
+        })
+      }
+      if (url.includes('/voice/transcribe')) {
+        return response({
+          success: true,
+          data: { text: 'Привет', language: 'ru', duration_ms: 1000, processing_time_ms: 5 },
+          error: null,
+        })
+      }
       if (url.includes('/models')) {
         return response([{ name: 'fake:latest', size: 1000, modified_at: null }])
       }

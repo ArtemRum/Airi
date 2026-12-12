@@ -114,6 +114,20 @@ class MessageRepository:
                 obj.content = content
                 obj.status = "failed"
 
+    async def set_status(
+        self,
+        message_id: uuid.UUID,
+        status: str,
+        content: str | None = None,
+    ) -> None:
+        """Универсальное обновление статуса (нужно для interrupted)."""
+        async with self._db.session() as session:
+            obj = await session.get(Message, message_id)
+            if obj is not None:
+                obj.status = status
+                if content is not None:
+                    obj.content = content
+
     async def count_for_session(self, session_id: uuid.UUID) -> int:
         async with self._db.session() as session:
             result = await session.execute(

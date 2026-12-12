@@ -1,6 +1,17 @@
 import type { ReactNode } from 'react'
 
-type IconName = 'plus' | 'trash' | 'send' | 'menu' | 'close' | 'sparkle' | 'refresh' | 'check'
+type IconName =
+  | 'plus'
+  | 'trash'
+  | 'send'
+  | 'menu'
+  | 'close'
+  | 'sparkle'
+  | 'refresh'
+  | 'check'
+  | 'mic'
+  | 'stop'
+  | 'settings'
 
 const paths: Record<IconName, ReactNode> = {
   plus: <path d="M12 5v14M5 12h14" />,
@@ -21,6 +32,19 @@ const paths: Record<IconName, ReactNode> = {
   ),
   refresh: <path d="M20 11a8 8 0 1 0-2.3 6M20 5v6h-6" />,
   check: <path d="M5 12l4 4L19 6" />,
+  mic: (
+    <>
+      <rect x="9" y="3" width="6" height="12" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
+    </>
+  ),
+  stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
+  settings: (
+    <>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />
+    </>
+  ),
 }
 
 export function Icon({

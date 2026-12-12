@@ -1,5 +1,5 @@
 export type Role = 'user' | 'assistant'
-export type MessageStatus = 'pending' | 'completed' | 'failed'
+export type MessageStatus = 'pending' | 'completed' | 'failed' | 'interrupted'
 
 export interface Message {
   id: string
@@ -54,6 +54,47 @@ export type ChatEvent =
       request_id: string
       payload: { code: string; message: string }
     }
+  | {
+      type: 'chat.interrupted'
+      request_id: string
+      payload: { message_id: string; spoken_text: string; status: 'interrupted' }
+    }
+  | {
+      type: 'voice.segment.started'
+      request_id: string
+      payload: { segment_id: string; text: string }
+    }
+  | {
+      type: 'voice.audio_chunk'
+      request_id: string
+      payload: {
+        segment_id: string
+        chunk_index: number
+        sample_format: string
+        sample_rate: number
+        channels: number
+      }
+    }
+  | {
+      type: 'voice.segment.end'
+      request_id: string
+      payload: { segment_id: string; chunk_count: number }
+    }
+  | {
+      type: 'voice.playback.finished'
+      request_id: string
+      payload: { message_id: string; spoken_text: string; status: 'completed' }
+    }
+  | {
+      type: 'voice.unavailable'
+      request_id: string
+      payload: { code: string; message: string }
+    }
+
+export interface VoiceSettings {
+  speed: number
+  volume: number
+}
 
 export interface ChatSendMessage {
   type: 'chat.send'
@@ -61,7 +102,22 @@ export interface ChatSendMessage {
   session_id: string
   content: string
   model: string
+  response_mode?: 'text' | 'voice'
+  voice_settings?: VoiceSettings
 }
+
+export interface ChatInterruptMessage {
+  type: 'chat.interrupt'
+  request_id: string
+}
+
+export interface PlaybackAckMessage {
+  type: 'voice.playback.ack'
+  request_id: string
+  payload: { segment_id: string }
+}
+
+export type OutgoingMessage = ChatSendMessage | ChatInterruptMessage | PlaybackAckMessage
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected'
 export type OllamaStatus = 'checking' | 'available' | 'unavailable'
