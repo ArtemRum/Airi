@@ -4,7 +4,7 @@ import uuid
 
 from sqlalchemy import delete, func, select
 
-from companion.db.models import DEFAULT_TITLE, Message, Session, utcnow
+from companion.db.models import DEFAULT_TITLE, Message, Profile, Session, utcnow
 from companion.db.session import Database
 
 
@@ -134,3 +134,26 @@ class MessageRepository:
                 select(func.count(Message.id)).where(Message.session_id == session_id)
             )
             return int(result.scalar_one())
+
+
+class ProfileRepository:
+    """Профиль всегда один; строка создаётся при первом обращении."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def get(self) -> Profile | None:
+        async with self._db.session() as session:
+            return await session.get(Profile, 1)
+
+    async def save(self, values: dict[str, object]) -> Profile:
+        async with self._db.session() as session:
+            obj = await session.get(Profile, 1)
+            if obj is None:
+                obj = Profile(id=1)
+                session.add(obj)
+            for key, value in values.items():
+                setattr(obj, key, value)
+            obj.updated_at = utcnow()
+            await session.flush()
+            return obj

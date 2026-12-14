@@ -20,13 +20,20 @@ from companion.schemas.events import (
     ChatStarted,
     ChatStartedPayload,
 )
-from companion.voice.services.sentence_buffer import SentenceBuffer
+from companion.services.profile import ProfileService
+from companion.voice.services.emotion import Emotion
+from companion.voice.services.tagged_text import TaggedSentenceBuffer
 
 
 class VoiceSink(Protocol):
     """Минимальный контракт голосового вывода, не зависящий от WebSocket."""
 
-    def on_segment(self, text: str) -> str: ...
+    async def on_segment(
+        self,
+        text: str,
+        emotion: Emotion = "neutral",
+        delivery: str | None = None,
+    ) -> str: ...
 
     @property
     def spoken_text(self) -> str: ...
@@ -61,11 +68,18 @@ def to_error_event(request_id: uuid.UUID, exc: BaseException) -> ChatError:
 
 
 class ChatService:
-    def __init__(self, db: Database, provider: LLMProvider, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        provider: LLMProvider,
+        settings: Settings,
+        profiles: ProfileService | None = None,
+    ) -> None:
         self._sessions = SessionRepository(db)
         self._messages = MessageRepository(db)
         self._provider = provider
         self._settings = settings
+        self._profiles = profiles
         self._locks: dict[uuid.UUID, asyncio.Lock] = {}
 
     async def generate(
@@ -103,9 +117,12 @@ class ChatService:
             history = await self._messages.recent_for_context(
                 session_id, self._settings.history_limit
             )
-            context: list[dict[str, str]] = [
-                {"role": "system", "content": self._settings.system_prompt}
-            ]
+            system_prompt = (
+                await self._profiles.system_prompt()
+                if self._profiles is not None
+                else self._settings.system_prompt
+            )
+            context: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
             context.extend(
                 {"role": message.role, "content": message.content}
                 for message in history
@@ -117,7 +134,7 @@ class ChatService:
             )
 
             chunks: list[str] = []
-            buffer = SentenceBuffer()
+            buffer = TaggedSentenceBuffer()
             finished = False
 
             def persisted_text() -> str:
@@ -136,18 +153,20 @@ class ChatService:
                 async for token in self._provider.stream_chat(context, model):
                     if not token:
                         continue
-                    chunks.append(token)
-                    yield ChatDelta(
-                        request_id=request_id,
-                        payload=ChatDeltaPayload(content=token),
-                    )
+                    visible, segments = buffer.consume(token)
+                    if visible:
+                        chunks.append(visible)
+                        yield ChatDelta(
+                            request_id=request_id,
+                            payload=ChatDeltaPayload(content=visible),
+                        )
                     if voice is not None:
-                        for segment in buffer.feed(token):
-                            voice.on_segment(segment)
+                        for segment, emotion, delivery in segments:
+                            await voice.on_segment(segment, emotion, delivery)
 
                 if voice is not None:
-                    for segment in buffer.flush():
-                        voice.on_segment(segment)
+                    for segment, emotion, delivery in buffer.flush():
+                        await voice.on_segment(segment, emotion, delivery)
 
                 full_content = "".join(chunks)
                 if voice is None:

@@ -3,12 +3,17 @@ import { useEffect, useState } from 'react'
 import { Composer } from './components/Composer'
 import { Icon } from './components/Icon'
 import { MessageList } from './components/MessageList'
+import { Onboarding } from './components/Onboarding'
+import { SettingsModal } from './components/SettingsModal'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { useChatStore } from './stores/useChatStore'
+import { useVoiceInput } from './voice/hooks/useVoiceInput'
 
 export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const input = useVoiceInput()
+  const setSettingsOpen = useChatStore((state) => state.setSettingsOpen)
   const initialize = useChatStore((state) => state.initialize)
   const ollama = useChatStore((state) => state.ollama)
   const error = useChatStore((state) => state.error)
@@ -31,7 +36,10 @@ export default function App() {
       <Sidebar open={sidebarOpen} onClose={() => setSidebarOpen(false)} />
 
       <main className="flex min-w-0 flex-1 flex-col">
-        <TopBar onMenu={() => setSidebarOpen(true)} />
+        <TopBar
+          onMenu={() => setSidebarOpen(true)}
+          onSettings={() => setSettingsOpen(true)}
+        />
 
         {ollama === 'unavailable' && (
           <div
@@ -74,8 +82,11 @@ export default function App() {
         )}
 
         <MessageList />
-        <Composer />
+        <Composer input={input} />
       </main>
+
+      <SettingsModal input={input} />
+      <Onboarding />
     </div>
   )
 }

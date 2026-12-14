@@ -5,6 +5,7 @@ import { ChatSocket } from '../api/ws'
 import { AudioPlayer } from '../voice/audio/audioPlayer'
 import type { VoiceState, VoiceStatus } from '../voice/types'
 import type {
+  AiriProfile,
   AppStatus,
   ChatEvent,
   ConnectionStatus,
@@ -39,10 +40,15 @@ interface ChatState {
   voiceError: string | null
   recognizedText: string | null
   voiceSettings: VoiceSettings
-  pendingAudioMeta: import('../voice/types').AudioChunkMeta | null
+  pendingAudioMeta: import('../voice/types').AudioSegmentMeta | null
   audioPlayer: AudioPlayer | null
+  profile: AiriProfile | null
+  settingsOpen: boolean
 
   initialize: () => Promise<void>
+  refreshProfile: () => Promise<void>
+  saveProfile: (patch: Partial<AiriProfile>) => Promise<boolean>
+  setSettingsOpen: (open: boolean) => void
   refreshOllama: () => Promise<void>
   refreshVoiceStatus: () => Promise<void>
   newSession: () => Promise<string | null>
@@ -85,13 +91,28 @@ function loadVoiceSettings(): VoiceSettings {
       return {
         speed: typeof parsed.speed === 'number' ? parsed.speed : 1,
         volume: typeof parsed.volume === 'number' ? parsed.volume : 1,
+        profile_id: typeof parsed.profile_id === 'string' ? parsed.profile_id : 'standard',
       }
     }
   } catch {
     // локальные настройки необязательны
   }
-  return { speed: 1, volume: 1 }
+  return { speed: 1, volume: 1, profile_id: 'standard' }
 }
+
+export const DEFAULT_PERSONA =
+  'Ты — Airi, дружелюбный и любознательный ИИ-компаньон. Общайся естественно и непринуждённо, ' +
+  'будь внимательной к собеседнику, проявляй искренний интерес к его идеям. Используй лёгкий ' +
+  'юмор, когда он уместен. Не соглашайся автоматически: имей собственную аргументированную ' +
+  'позицию и спокойно указывай на ошибки. Будь честной, не выдумывай факты и признавай ' +
+  'неопределённость. В обычном общении будь живой и естественной, а в технических вопросах — ' +
+  'точной и последовательной.'
+
+export const DEFAULT_VOICE_DESCRIPTION =
+  'Молодой женский голос с лёгким, чистым и немного высоким тембром. Тёплая, дружелюбная и ' +
+  'выразительная манера речи. Естественное русское произношение, мягкая интонация, умеренная ' +
+  'эмоциональная выразительность. Голос вдохновлён эстетикой аниме, но не должен звучать ' +
+  'чрезмерно детским или карикатурным.'
 
 export const useChatStore = create<ChatState>((set, get) => ({
   initialized: false,
@@ -119,6 +140,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   voiceSettings: loadVoiceSettings(),
   pendingAudioMeta: null,
   audioPlayer: null,
+  profile: null,
+  settingsOpen: false,
 
   initialize: async () => {
     if (get().initialized) return
@@ -138,6 +161,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({ socket })
     socket.connect()
 
+    await get().refreshProfile()
     await get().refreshVoiceStatus()
     await get().refreshOllama()
 
@@ -150,6 +174,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
       set({ status: 'error', error: errorMessage(error) })
     }
   },
+
+  refreshProfile: async () => {
+    try {
+      set({ profile: await api.profile() })
+    } catch (error) {
+      set({ error: errorMessage(error) })
+    }
+  },
+
+  saveProfile: async (patch) => {
+    const current = get().profile
+    const payload = {
+      name: patch.name ?? current?.name ?? 'Airi',
+      persona: patch.persona ?? current?.persona ?? DEFAULT_PERSONA,
+      preferences: patch.preferences ?? current?.preferences ?? '',
+      voice_description:
+        patch.voice_description ?? current?.voice_description ?? DEFAULT_VOICE_DESCRIPTION,
+      onboarding_completed: patch.onboarding_completed ?? true,
+    }
+    try {
+      const profile = await api.updateProfile(payload)
+      set({ profile, error: null })
+      return true
+    } catch (error) {
+      set({ error: errorMessage(error) })
+      return false
+    }
+  },
+
+  setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
 
   refreshOllama: async () => {
     try {
@@ -478,7 +532,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'voice.segment.started':
         set({ voiceState: 'speaking' })
         break
-      case 'voice.audio_chunk':
+      case 'voice.audio_segment':
         set({ pendingAudioMeta: event.payload })
         break
       case 'voice.segment.end':

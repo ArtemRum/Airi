@@ -6,6 +6,7 @@ from companion.core.config import Settings
 from companion.db.session import Database
 from companion.llm.protocol import LLMProvider
 from companion.services.chat import ChatService
+from companion.services.profile import ProfileService
 from companion.voice.manager import VoiceManager
 
 
@@ -36,6 +37,14 @@ def get_voice_manager(request: Request) -> VoiceManager:
 
 def get_ws_voice_manager(websocket: WebSocket) -> VoiceManager:
     return websocket.app.state.voice_manager
+
+
+def get_profile_service(request: Request) -> ProfileService:
+    return request.app.state.profile_service
+
+
+def get_ws_profile_service(websocket: WebSocket) -> ProfileService:
+    return websocket.app.state.profile_service
 
 
 def get_database_from_request(request: Request) -> Database:

@@ -2,12 +2,17 @@
 
 import asyncio
 import json
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, WebSocket
 from pydantic import ValidationError
 
-from companion.api.deps import get_ws_chat_service, get_ws_voice_manager
+from companion.api.deps import (
+    get_ws_chat_service,
+    get_ws_profile_service,
+    get_ws_voice_manager,
+)
 from companion.db.repositories import MessageRepository
 from companion.schemas.chat import ChatSendRequest
 from companion.schemas.events import (
@@ -25,12 +30,15 @@ from companion.schemas.events import (
     VoiceUnavailablePayload,
 )
 from companion.services.chat import ChatService, to_error_event
+from companion.services.profile import ProfileService
 from companion.voice.errors import VoiceError
 from companion.voice.manager import VoiceManager
 from companion.voice.services.playback_tracker import PlaybackTracker
 from companion.voice.services.voice_output import EventWriter, VoiceOperation
+from companion.voice.speech.behavior import SpeechBehavior
 
 router = APIRouter(prefix="/api/v1")
+logger = logging.getLogger(__name__)
 
 Incoming = ChatSendRequest | ChatInterruptRequest | PlaybackAckRequest
 
@@ -68,6 +76,7 @@ class ActiveOperation:
         messages: MessageRepository,
         writer: EventWriter,
         manager: VoiceManager,
+        profiles: ProfileService,
     ) -> None:
         self.request = request
         self.request_id = request.request_id
@@ -75,6 +84,19 @@ class ActiveOperation:
         self._messages = messages
         self._writer = writer
         self._manager = manager
+        self._profiles = profiles
+        voice_profile_id = (
+            request.voice_settings.profile_id
+            if request.voice_settings is not None
+            else "standard"
+        )
+        self._voice_profile_id = voice_profile_id
+        self._behavior = SpeechBehavior(
+            manager.config,
+            manager.get_filler_library(voice_profile_id),
+            manager.metrics,
+        )
+        self._metrics_finished = False
         self._voice: VoiceOperation | None = None
         self._tracker: PlaybackTracker | None = None
         self._assistant_id: uuid.UUID | None = None
@@ -87,40 +109,90 @@ class ActiveOperation:
         return self._voice is not None
 
     def start(self) -> None:
-        self.task = asyncio.create_task(self._run())
+        self._manager.begin_activity()
+        self.task = asyncio.create_task(self._run_with_activity())
+
+    async def _run_with_activity(self) -> None:
+        try:
+            await self._run()
+        finally:
+            self._manager.end_activity()
 
     async def _on_progress(self, text: str) -> None:
         if self._assistant_id is not None:
             await self._messages.set_status(self._assistant_id, "pending", text)
 
+    def _finish_metrics(self, *, interrupted: bool) -> None:
+        if self._metrics_finished:
+            return
+        self._metrics_finished = True
+        self._behavior.metrics.finish_operation(interrupted=interrupted)
+
     async def _run(self) -> None:
         response_mode = self.request.response_mode
-        if response_mode == "voice" and not self._manager.tts_ready:
-            await self._writer.event(
-                VoiceUnavailable(
-                    request_id=self.request_id,
-                    payload=VoiceUnavailablePayload(
-                        code="TTS_NOT_CONFIGURED",
-                        message=self._manager.tts_error or "TTS недоступен.",
-                    ),
-                )
-            )
-            response_mode = "text"
+        tts = self._manager.tts
+        if response_mode == "voice":
+            tts_available = False
+            if tts is not None:
+                try:
+                    tts_available = await tts.health_check()
+                except Exception:
+                    logger.exception("TTS health check failed before voice response")
 
-        if response_mode == "voice" and self._manager.tts is not None:
+            if not tts_available:
+                await self._writer.event(
+                    VoiceUnavailable(
+                        request_id=self.request_id,
+                        payload=VoiceUnavailablePayload(
+                            code="TTS_NOT_CONFIGURED",
+                            message=self._manager.tts_error
+                            or "Локальный TTS-сервис недоступен. Проверьте его запуск и повторите запрос.",
+                        ),
+                    )
+                )
+                response_mode = "text"
+
+        if response_mode == "voice" and tts is not None:
+            # Reconcile profile signatures/filler manifests before constructing the
+            # operation's per-profile library. This also catches a custom profile
+            # overwritten under the same ID while the backend remained running.
+            if hasattr(tts, "list_voice_profiles"):
+                try:
+                    await tts.list_voice_profiles()  # type: ignore[attr-defined]
+                except Exception:
+                    logger.warning("Could not refresh voice profiles before speech", exc_info=True)
+            self._behavior = SpeechBehavior(
+                self._manager.config,
+                self._manager.get_filler_library(self._voice_profile_id),
+                self._manager.metrics,
+            )
+
+        if response_mode == "voice" and tts is not None:
+            profile = await self._profiles.get()
+            voice_settings: dict[str, object] = {
+                "speed": self._manager.config.tts_speed,
+                "volume": self._manager.config.tts_volume,
+                "voice_description": profile.voice_description,
+                "voice_profile_id": (
+                    self._voice_profile_id
+                ),
+            }
+            if self.request.voice_settings is not None:
+                voice_settings.update(
+                    self.request.voice_settings.model_dump(exclude={"profile_id"})
+                )
+                voice_settings["voice_profile_id"] = self._voice_profile_id
+
             self._tracker = PlaybackTracker()
             self._voice = VoiceOperation(
                 request_id=self.request_id,
                 writer=self._writer,
-                tts=self._manager.tts,
+                tts=tts,
                 tracker=self._tracker,
                 config=self._manager.config,
+                behavior=self._behavior,
                 on_progress=self._on_progress,
-                settings=(
-                    self.request.voice_settings.model_dump()
-                    if self.request.voice_settings is not None
-                    else None
-                ),
+                settings=voice_settings,
             )
             self._voice.start()
 
@@ -161,11 +233,13 @@ class ActiveOperation:
                             ),
                         )
                     )
+            self._finish_metrics(interrupted=False)
             self.done.set()
         except asyncio.CancelledError:
             if self._voice is not None:
                 await self._voice.stop()
             await self._finalize_interrupted()
+            self._finish_metrics(interrupted=True)
             self.done.set()
             raise
         except Exception as exc:
@@ -188,6 +262,7 @@ class ActiveOperation:
                 error_event = to_error_event(self.request_id, exc)
 
             await self._writer.event(error_event)
+            self._finish_metrics(interrupted=True)
             self.done.set()
         finally:
             await asyncio.shield(events.aclose())
@@ -211,6 +286,7 @@ class ActiveOperation:
                 ),
             )
         )
+        self._finish_metrics(interrupted=True)
         self.done.set()
 
     async def cancel(self) -> None:
@@ -220,6 +296,7 @@ class ActiveOperation:
         self.interrupted = True
         await self._stop_tasks()
         await self._finalize_interrupted()
+        self._finish_metrics(interrupted=True)
         self.done.set()
 
     async def _stop_tasks(self) -> None:
@@ -240,6 +317,7 @@ async def chat_websocket(
     websocket: WebSocket,
     service: ChatService = Depends(get_ws_chat_service),
     manager: VoiceManager = Depends(get_ws_voice_manager),
+    profiles: ProfileService = Depends(get_ws_profile_service),
 ) -> None:
     await websocket.accept()
     writer = EventWriter(websocket)
@@ -301,6 +379,7 @@ async def chat_websocket(
                     messages=messages,
                     writer=writer,
                     manager=manager,
+                    profiles=profiles,
                 )
                 active.start()
             elif isinstance(request, ChatInterruptRequest):

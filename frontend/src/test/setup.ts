@@ -56,6 +56,45 @@ beforeEach(() => {
           ollama: { available: true, base_url: 'http://127.0.0.1:11434' },
         })
       }
+      if (url.endsWith('/profile') && method === 'PUT') {
+        return response({
+          name: 'Airi',
+          persona: 'Тестовый компаньон',
+          preferences: '',
+          voice_description: 'Тёплый голос',
+          onboarding_completed: true,
+          updated_at: new Date().toISOString(),
+          ...(JSON.parse((init?.body as string) ?? '{}') as object),
+        })
+      }
+      if (url.endsWith('/profile')) {
+        return response({
+          name: 'Airi',
+          persona: 'Тестовый компаньон',
+          preferences: '',
+          voice_description: 'Тёплый голос',
+          onboarding_completed: true,
+          updated_at: new Date().toISOString(),
+        })
+      }
+      if (url.includes('/voice/preview')) {
+        return new Response(new Blob(['wav'], { type: 'audio/wav' }), { status: 200 })
+      }
+      if (url.includes('/voice/design/preview')) {
+        return new Response(new Blob(['designed-wav'], { type: 'audio/wav' }), { status: 200 })
+      }
+      if (url.endsWith('/voice/profiles') && method === 'POST') {
+        return response({ id: 'custom-created', name: 'Новый голос', description: 'Мягкий голос.' }, 201)
+      }
+      if (url.includes('/voice/profiles')) {
+        return response({
+          profiles: [
+            { id: 'standard', name: 'Стандартный голос' },
+            { id: 'custom-01', name: 'Мой голос' },
+          ],
+          default_profile: 'standard',
+        })
+      }
       if (url.includes('/voice/status')) {
         return response({
           enabled: true,

@@ -47,7 +47,7 @@ def read_until_completed(ws):
     while True:
         event = ws.receive_json()
         events.append(event)
-        if event["type"] == "voice.audio_chunk":
+        if event["type"] == "voice.audio_segment":
             audio.append(ws.receive_bytes())
         if event["type"] in ("chat.completed", "chat.error", "chat.interrupted"):
             return events, audio
@@ -74,11 +74,13 @@ def test_full_voice_sequence_and_ack(settings: Settings) -> None:
             assert types[0] == "chat.started"
             assert "chat.delta" in types
             assert types.count("voice.segment.started") == 2
-            assert types.count("voice.audio_chunk") == 4
+            assert types.count("voice.audio_segment") == 2
             assert types.count("voice.segment.end") == 2
             assert "chat.completed" in types
             assert all(event["request_id"] == request_id for event in events)
-            assert len(audio) == 4
+            assert len(audio) == 2
+            # Два внутренних TTS-фрагмента собраны в один бинарный блок на фразу.
+            assert all(len(packet) > 0 for packet in audio)
             assert tts.calls == ["Привет!", "Как дела?"]
 
             for segment_id in segment_ids(events):
@@ -151,30 +153,22 @@ def test_interrupt_before_any_ack(settings: Settings) -> None:
         assert messages[1]["content"] == ""
 
 
-def test_tts_error_keeps_only_acknowledged_text(settings: Settings) -> None:
+def test_tts_error_skips_failed_segment_without_breaking_response(settings: Settings) -> None:
+    """Ошибка одного сегмента не разрушает весь ответ."""
     provider = FakeProvider(tokens=["Привет! ", "Второй сегмент."])
     tts = FakeTTS(error=TTSSynthesisError("синтез недоступен"))
     with TestClient(voice_client(settings, provider, tts)) as client:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
-            request_id = send_voice(ws, session_id)
+            send_voice(ws, session_id)
             events, _ = read_until_completed(ws)
-            assert any(event["type"] == "chat.error" for event in events)
-
-            ids = segment_ids(events)
-            if ids:
-                ws.send_json(
-                    {
-                        "type": "voice.playback.ack",
-                        "request_id": request_id,
-                        "payload": {"segment_id": ids[0]},
-                    }
-                )
-                ws.send_json({"type": "chat.interrupt", "request_id": request_id})
+            assert not any(event["type"] == "chat.error" for event in events)
+            assert any(event["type"] == "chat.completed" for event in events)
 
         messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()
         assert messages[0]["status"] == "completed"
-        assert messages[1]["content"] in ("", "Привет!")
+        assert messages[1]["status"] == "completed"
+        assert messages[1]["content"] == ""
 
 
 def test_voice_unavailable_falls_back_to_text(
@@ -293,7 +287,7 @@ def test_tts_failure_releases_connection_for_next_message(
                     and event["request_id"] == second_request_id
                 ):
                     break
-                    
+
             messages = client.get(
                 f"/api/v1/sessions/{session_id}/messages"
             ).json()

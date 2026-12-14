@@ -22,7 +22,15 @@ from companion.voice.providers.sherpa_stt import SherpaOnnxSTT
 
 
 def config(tmp_path: Path) -> VoiceConfig:
-    return VoiceConfig.from_settings(Settings(tts_speed=9.0, tts_volume=-1.0))
+    return VoiceConfig.from_settings(
+        Settings(
+            tts_speed=9.0,
+            tts_volume=-1.0,
+            stt_model_dir=str(tmp_path / "missing-stt"),
+            tts_provider="piper",
+            tts_model_path="",
+        )
+    )
 
 
 def test_config_clamps_and_uses_pathlib() -> None:

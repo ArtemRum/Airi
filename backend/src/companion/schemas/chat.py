@@ -54,6 +54,7 @@ class MessageRead(BaseModel):
 class VoiceSettingsRequest(BaseModel):
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    profile_id: str = Field(default="standard", pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 class ChatSendRequest(BaseModel):

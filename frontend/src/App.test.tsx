@@ -28,7 +28,7 @@ describe('App', () => {
       voiceStatus: null,
       voiceError: null,
       recognizedText: null,
-      voiceSettings: { speed: 1, volume: 1 },
+      voiceSettings: { speed: 1, volume: 1, profile_id: 'standard' },
       pendingAudioMeta: null,
       audioPlayer: null,
     })

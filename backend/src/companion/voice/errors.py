@@ -43,3 +43,11 @@ class TTSModelNotFoundError(VoiceError):
 
 class TTSSynthesisError(VoiceError):
     code = "TTS_SYNTHESIS_FAILED"
+
+
+class QwenTTSNotConfiguredError(VoiceError):
+    code = "QWEN_TTS_NOT_CONFIGURED"
+
+
+class QwenTTSServiceError(VoiceError):
+    code = "QWEN_TTS_FAILED"

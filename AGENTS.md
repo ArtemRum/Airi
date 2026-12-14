@@ -13,6 +13,11 @@
 - STT и TTS скрыты за `STTProvider` / `TTSProvider`; реализации загружают модели один раз
   на процесс, inference выполняется вне event loop.
 - История голосового ответа содержит только подтверждённые ACK-ом предложения.
+- Профиль Airi (имя/характер/голос) хранится в SQLite и является частью системного промпта.
+- Эмоции приходят от LLM в невидимых тегах `[emotion:...]`; в видимый текст они не попадают.
+- Speech Behavior живёт в `voice/speech/` и управляет манерой/паузами, а не содержанием ответа.
+- Филлеры — заранее подготовленные WAV; вставки не генерируются на каждый запрос.
+- Qwen3-TTS запускается в отдельном Python 3.12 окружении; Piper остаётся резервным.
 - Обмен событиями чата и аудио — WebSocket `/api/v1/ws`; REST используется для health,
   моделей, управления разговорами, `/voice/status` и `/voice/transcribe`.
 - Источник истины для истории — SQLite. Backend не доверяет клиенту при сохранении сообщений.
@@ -31,14 +36,15 @@ Airi/
 │   │   ├── llm/                 # protocol.py, ollama.py
 │   │   ├── schemas/             # chat.py, events.py
 │   │   ├── services/chat.py     # оркестрация генерации
-│   │   └── voice/               # config.py, manager.py, providers/, services/, audio/
+│   │   └── voice/               # config.py, manager.py, providers/, services/, speech/, audio/
 │   └── tests/
 ├── frontend/
 │   ├── src/{api,components,stores,types,test}/
 │   ├── src/voice/{audio,components,hooks,types}/
 │   ├── vite.config.ts           # прокси /api -> backend, включая WS
 │   └── package.json
-├── docs/{ARCHITECTURE,ROADMAP,API,VOICE_ENGINE}.md
+├── tts-runtime/{qwen_ggml_service.py,generate_fillers.py,libqwen-abi5-vulkan.so}
+├── docs/{ARCHITECTURE,ROADMAP,API,VOICE_ENGINE,QWEN_TTS,SPEECH_BEHAVIOR}.md
 ├── scripts/{dev.sh,integration_check.py,voice_integration_check.py}
 └── Makefile
 ```
@@ -47,7 +53,7 @@ Airi/
 
 ## Соглашения по коду
 
-- Python 3.12+, синхронные HTTP-хендлеры не используются; все внешние вызовы — `async`.
+- Backend использует Python 3.12+ и async I/O. Отдельный `qwen_ggml_service.py` — небольшой синхронный HTTP-мост на `ThreadingHTTPServer`; блокирующий native inference выполняется в выделенном runtime-процессе.
 - Никаких хардкодов адресов, промптов или путей к БД — только `Settings`.
 - HTTP-обработчики не трогают SQLAlchemy напрямую: только репозитории/сервисы.
 - `ChatService` зависит от `LLMProvider`, а не от `OllamaProvider`.
@@ -55,8 +61,13 @@ Airi/
 - Ограничение длины сообщения: 4000 символов (`MAX_MESSAGE_LENGTH`).
 - Ответ генерируется с `stream: true`; сохраняются все сообщения, включая failed.
 - Frontend не обращается к Ollama, STT или TTS напрямую — только к backend через `/api`.
-- Голосовые runtime — локальная группа `voice` в `default-groups` + опциональные extras;
-  при отсутствии моделей текстовый режим обязан работать.
+- Backend voice extras обеспечивают Sherpa STT/Piper; Qwen3-TTS запускается отдельно через
+  `tts-runtime/qwen_ggml_service.py` в уже существующем `tts-runtime/.venv-ggml-opt`.
+- Не пересоздавать и не переустанавливать окружение Qwen, не скачивать модели и не собирать
+  `libqwen-abi5-vulkan.so` заново без отдельного запроса пользователя.
+- Для Vulkan использовать `QWEN_TTS_BACKEND=vulkan`, `QWEN_TTS_USE_FA=true` и существующую
+  библиотеку `libqwen-abi5-vulkan.so`; Python binding импортируется как `qwentts_cpp_cpu`.
+  При отсутствии голосовых моделей текстовый режим обязан работать.
 - Не добавлять заглушки для будущих подсистем (аватар, память, навыки, планировщик и т.д.).
 - Не усложнять без необходимости: никаких роутеров провайдеров, Alembic, микросервисов
   и абстракций «на всякий случай».
@@ -68,6 +79,7 @@ cd backend && uv sync   # dev + локальная группа voice (голо�
 cd backend && uv run uvicorn companion.main:app --app-dir src --reload --host 127.0.0.1 --port 8000
 cd frontend && npm install
 cd frontend && npm run dev -- --host 127.0.0.1
+cd tts-runtime && .venv-ggml-opt/bin/python qwen_ggml_service.py
 ```
 
 Или `make dev` / `bash scripts/dev.sh` из корня.

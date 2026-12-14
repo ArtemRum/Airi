@@ -97,6 +97,81 @@ Frontend в dev-режиме обращается к тому же префик�
 
 Удаляет разговор и все его сообщения. Ответ — 204. Для несуществующего id — 404.
 
+### GET /api/v1/profile
+
+Текущий профиль Airi:
+
+```json
+{
+  "name": "Airi",
+  "persona": "Ты — Airi, дружелюбный и любознательный ИИ-компаньон...",
+  "preferences": "Отвечай коротко.",
+  "voice_description": "Молодой женский голос...",
+  "onboarding_completed": true,
+  "updated_at": "2026-12-13T10:00:00"
+}
+```
+
+### PUT /api/v1/profile
+
+Полная замена профиля. Тело: `name`, `persona`, `preferences`, `voice_description`,
+`onboarding_completed`. Ответ — обновлённый профиль. Пока `onboarding_completed=false`
+интерфейс показывает мастер первого запуска.
+
+### POST /api/v1/voice/preview
+
+Озвучивает тестовую фразу текущим голосом без сохранения. Тело:
+`{"text": "Привет!", "speed": 1.0, "volume": 1.0}`. Ответ — `audio/wav`.
+
+### POST /api/v1/voice/design/preview
+
+Создаёт временный VoiceDesign-образец и возвращает WAV. Тело:
+
+```json
+{
+  "text": "Привет! Меня зовут Айри.",
+  "instruct": "Молодой женский голос, мягкий, ясный и дружелюбный."
+}
+```
+
+Образец не сохраняется автоматически: пользователь должен прослушать его и подтвердить.
+
+### POST /api/v1/voice/profiles
+
+Создаёт новый постоянный Base-профиль из одобренного VoiceDesign WAV. Multipart-поля:
+`name`, `description`, `reference_text`, `file` (mono PCM16 WAV, 24000 Hz, 2–20 секунд).
+Ответ `201` содержит созданный `id` и имя. ID назначается сервером; существующие профили
+не перезаписываются.
+
+### GET /api/v1/voice/profiles
+
+Возвращает доступные Base-профили и ID профиля по умолчанию.
+
+### GET /api/v1/voice/metrics
+
+Диагностика Speech Behavior:
+
+```json
+{
+  "enabled": true,
+  "counters": {
+    "responses": 1,
+    "segments": 3,
+    "failed_segments": 0,
+    "fillers_played": 1,
+    "tts_waits": 1,
+    "interruptions": 0,
+    "queue_errors": 0
+  },
+  "last": {
+    "first_text_segment_s": 0.02,
+    "segments": [{"segment_id": "...", "synthesize_start": 0.02, "audio_ready": 0.3}],
+    "total_s": 2.1
+  },
+  "fillers": {"thinking": 2, "hesitation": 2}
+}
+```
+
 ### GET /api/v1/voice/status
 
 Реальные проверки голосовых подсистем:
@@ -164,6 +239,12 @@ Frontend в dev-режиме обращается к тому же префик�
 
 `response_mode` по умолчанию `text`; `voice_settings` необязателен и используется только
 в голосовом режиме. Старые клиенты без этих полей работают как раньше.
+
+Системный промпт просит LLM помечать фразы тегами `[expression:...]` (также поддерживаются `[emotion:...]` и `[delivery:...]`). Backend удаляет
+теги из `chat.delta` и привязывает эмоцию к соответствующему `voice.segment.started`.
+Теги `[expression:neutral]`, `[expression:determined]`, `[expression:sassy]` и `[expression:thoughtful]` нормализуются в эмоцию и манеру произношения; старые `[emotion:...]` также поддерживаются. Неизвестные значения безопасно скрываются и становятся нейтральными. Если тега нет, используется `neutral`. Дополнительный тег `[delivery:thoughtful]` задаёт
+манеру произношения (`normal`, `thoughtful`, `hesitant`, `warm`, `excited`, `calm`); без него
+манера выводится из эмоции. Оба тега удаляются из видимого текста.
 
 ### Исходящие события
 
@@ -265,28 +346,44 @@ ACK отправляется **только после фактического 
 {
   "type": "voice.segment.started",
   "request_id": "9fea8045-...",
-  "payload": {"segment_id": "f6ad1f4e-...", "text": "Привет!"}
-}
-```
-
-Метаданные перед каждым бинарным фреймом:
-
-```json
-{
-  "type": "voice.audio_chunk",
-  "request_id": "9fea8045-...",
   "payload": {
     "segment_id": "f6ad1f4e-...",
-    "chunk_index": 0,
-    "sample_format": "pcm_s16le",
-    "sample_rate": 22050,
-    "channels": 1
+    "text": "Привет!",
+    "emotion": "happy",
+    "delivery": "excited",
+    "filler": false
   }
 }
 ```
 
-Сразу за этим событием следует **бинарный WebSocket-фрейм** с PCM16 little-endian.
-`chunk_index` для сегмента начинается с нуля; порядок фрагментов сохраняется.
+`filler=true` обозначает заранее подготовленную голосовую вставку. Она проходит по той же
+очереди AudioPlayer и подтверждается обычным `voice.playback.ack`, но исключается из текста,
+сохраняемого в истории. Backend отправляет вставку после ACK предыдущей мысли и до первого
+аудиофрейма следующей мысли; бинарные фреймы разных сегментов не перемешиваются.
+
+После полной генерации фразы Backend отправляет один аудиосегмент. Внутренние чанки TTS
+собираются в память, поэтому паузы между их генерацией не превращаются в паузы внутри
+воспроизводимой фразы. Филлеры используют тот же формат.
+
+Метаданные перед бинарным блоком:
+
+```json
+{
+  "type": "voice.audio_segment",
+  "request_id": "9fea8045-...",
+  "payload": {
+    "segment_id": "f6ad1f4e-...",
+    "sample_format": "pcm_s16le",
+    "sample_rate": 24000,
+    "channels": 1,
+    "byte_length": 96000
+  }
+}
+```
+
+Сразу за событием следует **один бинарный WebSocket-фрейм** со всей фразой в PCM16
+little-endian. Отправка metadata + binary выполняется атомарно под одним writer-lock,
+чтобы фрейм одного сегмента не мог быть сопоставлен с метаданными другого.
 
 Завершение передачи сегмента:
 
@@ -294,7 +391,7 @@ ACK отправляется **только после фактического 
 {
   "type": "voice.segment.end",
   "request_id": "9fea8045-...",
-  "payload": {"segment_id": "f6ad1f4e-...", "chunk_count": 3}
+  "payload": {"segment_id": "f6ad1f4e-...", "chunk_count": 1}
 }
 ```
 

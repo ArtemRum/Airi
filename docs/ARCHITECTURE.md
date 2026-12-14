@@ -21,7 +21,7 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 ```text
 Браузер: AudioWorklet → WAV PCM16 → POST /voice/transcribe → STT
        → распознанный текст → chat.send(response_mode=voice) → ChatService → Ollama
-       → chat.delta → SentenceBuffer → TTS → voice.audio_chunk + binary PCM16
+       → chat.delta → SentenceBuffer → TTS (полная генерация фразы) → voice.audio_segment + binary PCM16
        → AudioPlayer → voice.playback.ack → фиксация произнесённого текста в SQLite
 ```
 
@@ -182,8 +182,9 @@ HTTP-обработчики и WebSocket не строят SQL-запросы.
 
 - `voice/audio/audioCapture.ts`: `getUserMedia` только по кнопке, AudioWorklet, накопление
   PCM-блоков, WAV 16 kHz, автостоп по лимиту, полное освобождение tracks/AudioContext.
-- `voice/audio/audioPlayer.ts`: PCM16 → `AudioBuffer`, планирование через
-  `AudioContext.currentTime`, последовательная очередь, ACK только после `onended`.
+- `voice/audio/audioPlayer.ts`: один полный PCM16-блок превращается в `AudioBuffer` целой
+  фразы/вставки; планирование через `AudioContext.currentTime` ставит готовые фразы подряд,
+  ACK отправляется только после `onended`.
 - `voice/hooks/*` и `voice/components/*`: Push-to-Talk, реальные статусы STT/TTS/микрофона,
   выбор устройства, скорость/громкость, переключение текстового и голосового режима.
 - `chat.send` расширен полями `response_mode` и `voice_settings`; скорость и громкость
@@ -196,6 +197,56 @@ HTTP-обработчики и WebSocket не строят SQL-запросы.
 → `chat.interrupted` заставляет UI убрать непроизнесённую часть. Повторный interrupt
 идемпотентен. Разрыв WebSocket обрабатывается так же. Если TTS недоступен, backend
 отправляет `voice.unavailable` и продолжает обычный текстовый ответ.
+
+## Профиль и эмоции
+
+`Profile` — одна строка в SQLite, доступная через `ProfileRepository`/`ProfileService`
+и REST `/api/v1/profile`. `ChatService` запрашивает `system_prompt()` у профиля; без сохранённого
+профиля используется `SYSTEM_PROMPT` из настроек (обратная совместимость). Профиль содержит
+имя, характер, предпочтения и постоянное описание голоса; эмоции к нему не относятся.
+
+LLM в том же запросе выдаёт невидимые теги `[emotion:...]` и при необходимости
+`[delivery:...]`. `TaggedSentenceBuffer` удаляет их из видимого текста, разбивает ответ на
+предложения и сохраняет метаданные для каждого сегмента отдельно, даже если несколько тегов
+пришли в одном токене LLM. `VoiceOperation` передаёт эмоцию и манеру в `TTSProvider`; Piper
+может игнорировать эти подсказки, а Qwen3-TTS добавляет их в текстовую инструкцию генерации.
+
+## Qwen3-TTS
+
+Нативный runtime `tts-runtime/qwen_ggml_service.py` запускается отдельно в уже настроенном
+Python 3.12 окружении `.venv-ggml-opt`. Он загружает GGUF Talker и Tokenizer один раз через
+`qwentts.cpp`, использует сохранённую `libqwen-abi5-vulkan.so` и по умолчанию включает
+Flash Attention. Runtime не скачивает и не переквантизирует модели.
+
+`QwenTTSProvider` в backend вызывает `POST /stream` и читает HTTP chunked PCM16 по мере
+поступления. Сам native service вызывает `QwenTTS.stream()`, преобразует float32 в PCM16 и
+передаёт аудиофрагменты. Backend собирает их в память до завершения текущего предложения,
+а затем отправляет frontend одно событие `voice.audio_segment` и один бинарный PCM16-фрейм
+на всю фразу. Поэтому задержка между внутренними чанками HTTP/TTS не разрывает уже начатое
+произношение фразы. `GET /health` сообщает о готовности native runtime. Сервис ограничивает
+нативную генерацию одним запросом одновременно, так как один экземпляр модели используется последовательно.
+
+`tts-runtime/qwen_tts_service.py` — прежний Torch/непотоковый эксперимент и новым провайдером
+не используется. Piper можно выбрать отдельно через `TTS_PROVIDER=piper`; автоматический
+fallback при ошибке уже запущенного Qwen stream не гарантируется.
+
+Подробная настройка и команды запуска описаны в `docs/QWEN_TTS.md`.
+
+## Speech Behavior
+
+Новый слой `voice/speech/` лежит между сегментатором и TTS и не знает ни о LLM, ни о плеере:
+`models.py` хранит допустимые манеры/паузы и маппинг эмоция→манера, `library.py` загружает
+заранее подготовленные WAV-вставки, `behavior.py` планирует один ответ и ограничивает частоту
+вставок, `metrics.py` собирает тайминги и счётчики.
+
+`VoiceOperation` передаёт манеру через `settings["delivery"]`; текущий Qwen Base сохраняет
+VoiceRef и не принимает VoiceDesign `instruct`, поэтому манера пока влияет на планирование
+пауз/вставок, а не на повторное проектирование тембра. Филлеры отправляются как отдельные
+цельные аудиосегменты с `filler=true`; Frontend воспроизводит их через ту же очередь, но
+исключает из сохраняемого текста. Решение о вставке принимается после ACK предыдущего
+сегмента, если следующая фраза ещё не готова к воспроизведению. Файл генератора filler WAV
+использует тот же Base VoiceRef, что и основная речь. Ошибка синтеза отдельного сегмента
+пропускает его и не рушит весь ответ.
 
 ## Принятые решения и отступления
 
