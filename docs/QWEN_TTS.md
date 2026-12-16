@@ -107,8 +107,19 @@ QWEN_TTS_LIBRARY_PATH="$(realpath ./libqwen-abi5-vulkan.so)" \
 | `QWEN_TTS_DEFAULT_VOICE_PROFILE` | `standard` | Профиль при прямом запросе без `profile_id` |
 | `QWEN_TTS_LIBRARY_PATH` | `./libqwen-abi5-vulkan.so` | Нативная Vulkan-библиотека |
 | `QWEN_TTS_MAX_NEW_TOKENS` | `256` | Максимальное число новых токенов для одной мысли |
+| `QWEN_TTS_TALKER_PATH` | поиск в `MODEL_DIR` | Явный путь к Base Talker GGUF |
+| `QWEN_TTS_DESIGN_TALKER_PATH` | поиск в `MODEL_DIR` | Явный путь к VoiceDesign Talker GGUF |
+| `QWEN_TTS_CODEC_PATH` | поиск в `MODEL_DIR` | Явный путь к Tokenizer/Codec GGUF |
+| `QWEN_TTS_CPU_THREADS` | `6` | Потоки для режима `QWEN_TTS_BACKEND=cpu` |
+| `QWEN_TTS_FILLERS_DIR` | `../backend/data/models/voice/fillers` | Корень WAV-вставок по профилям |
+| `QWEN_TTS_FILLER_PHRASES_FILE` | `../backend/src/companion/voice/speech/filler_phrases.txt` | Каталог фраз для вставок |
+| `QWEN_TTS_FILLER_IDLE_SECONDS` | `10` | Минимум секунд без запросов перед генерацией вставки |
 | `QWEN_TTS_HOST` | `127.0.0.1` | Адрес локального сервиса |
 | `QWEN_TTS_PORT` | `8765` | Порт сервиса |
+| `QWEN_TTS_LOG_LEVEL` | `INFO` | Уровень логирования сервиса |
+
+Относительные пути в переменных Qwen разрешаются относительно каталога `tts-runtime/`.
+Если Talker/Codec не заданы явно, сервис ищет файлы по имени внутри `QWEN_TTS_MODEL_DIR`.
 
 Проверка:
 
@@ -120,18 +131,24 @@ curl -fsS http://127.0.0.1:8765/health | python -m json.tool
 
 ## HTTP-протокол
 
-- `GET /health` — активная модель, режим, Vulkan-библиотека и каталог профилей.
-- `GET /profiles` — список корректных Base-профилей.
+- `GET /health` — активная модель, режим, Vulkan-библиотека, каталоги профилей и fillers.
+- `GET /profiles` — список корректных Base-профилей (`id`, `name`). Попутно сверяет manifest и подпись профиля в каждой папке вставок, удаляя устаревшие WAV.
 - `POST /profiles/create` — сохранить одобренный mono PCM16/24 kHz WAV как новый Base-профиль;
   запрос содержит `profile_id`, `name`, `description`, `reference_text` и
   `reference_wav_base64`. Существующий ID не перезаписывается.
-- `POST /maintenance/generate-next` — создать одну недостающую фразу заполнителя в idle-режиме.
+- `POST /maintenance/generate-next` — создать одну недостающую фразу заполнителя в idle-режиме
+  (возвращает `status: busy` с HTTP 409, если runtime занят или не простаивает).
 - `POST /stream` — синтез через Base и сохранённый `VoiceRef`.
 - `POST /design` — синтез эталонной фразы через VoiceDesign; поле `instruct` обязательно.
 
 Оба POST endpoint принимают JSON с `text`, `language`, `volume`, необязательными `seed` и
 `max_new_tokens`. Для `/stream` можно передать `profile_id` (например `standard` или
-`custom-art`). Для `/design` передаётся `instruct`.
+`custom-art`). Для `/design` передаётся `instruct`. Поля `emotion` и `delivery`, которые
+backend может отправлять в `/stream`, native runtime не использует: Base отвечает с
+сохранённым VoiceRef и не применяет VoiceDesign-инструкции.
+
+Потоковый ответ `/stream` и `/design` отдаёт PCM16 chunked (`X-Audio-Format: pcm_s16le`),
+частоту в `X-Sample-Rate`, режим в `X-TTS-Mode` и профиль в `X-Voice-Profile` (для Base).
 
 Пример создания нового образца VoiceDesign:
 
@@ -171,6 +188,22 @@ mpv /tmp/airi-custom-reference.wav
 повторное проектирование тембра. Для Base также пока не применяется отдельная регулировка
 скорости: текущий native stream API не предоставляет параметр `speed`.
 
+### Вставки ожидания (fillers)
+
+`/maintenance/generate-next` создаёт ровно один отсутствующий или устаревший WAV. Сервис
+проверяет, что нет активных пользовательских запросов и прошло не менее
+`QWEN_TTS_FILLER_IDLE_SECONDS`, затем выбирает профиль с наименьшим числом готовых фраз и
+первую недостающую запись из каталога. Для каждой пары профиль+фраза используется стабильный
+seed, поэтому повторная генерация даёт ту же вокализацию.
+
+Текущий каталог содержит только невербальные interjection-звуки `Hmmmm.` и `Uuh.`
+(генерируются с `lang="English"`, но тембр берётся из Base VoiceRef выбранного профиля).
+После синтеза сервис обрезает атаку/затухание, оставляет устойчивый вокализованный участок,
+ограничивает длину примерно 0.95 с и сшивает конец с началом crossfade-петлёй. WAV
+сохраняются в `QWEN_TTS_FILLERS_DIR/<profile_id>/` вместе с `.filler-manifest.json` и
+`.voice-profile-signature`; при изменении текста фразы или замене профиля пересоздаются
+только затронутые файлы. Тех же правил придерживается ручной `generate_fillers.py`.
+
 ## Backend
 
 В `backend/.env`:
@@ -184,6 +217,11 @@ QWEN_TTS_LANGUAGE=Russian
 QWEN_TTS_CHUNK_FRAMES=2048
 QWEN_TTS_TIMEOUT=120
 ```
+
+`QWEN_TTS_SERVICE_URL`, `QWEN_TTS_LANGUAGE`, `QWEN_TTS_CHUNK_FRAMES` и `QWEN_TTS_TIMEOUT`
+читает backend-провайдер. `QWEN_TTS_MODEL_DIR` в `backend/.env` используется только для
+отображения пути в `/voice/status`; native runtime получает собственные пути при запуске
+(см. таблицу параметров выше).
 
 В обычном диалоге провайдер посылает `profile_id` (по умолчанию `standard`) в `/stream`. API
 также принимает `voice_settings.profile_id` при `chat.send`, а REST preview — `profile_id` в

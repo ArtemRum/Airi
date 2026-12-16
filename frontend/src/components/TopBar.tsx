@@ -21,9 +21,11 @@ function StatusChip({
 export function TopBar({
   onMenu,
   onSettings,
+  onMemory,
 }: {
   onMenu: () => void
   onSettings: () => void
+  onMemory: () => void
 }) {
   const sessions = useChatStore((state) => state.sessions)
   const activeSessionId = useChatStore((state) => state.activeSessionId)
@@ -53,6 +55,14 @@ export function TopBar({
       </div>
 
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onMemory}
+          aria-label="Открыть память"
+          className="rounded-lg p-2 text-slate-400 transition hover:bg-white/5 hover:text-slate-100"
+        >
+          <Icon name="brain" className="h-4 w-4" />
+        </button>
         <button
           type="button"
           onClick={onSettings}

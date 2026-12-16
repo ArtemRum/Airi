@@ -72,6 +72,9 @@ class VoiceAudioSegmentPayload(BaseModel):
     channels: int
     byte_length: int
     loop: bool = False
+    fade_in_ms: int = Field(default=0, ge=0, le=2000)
+    fade_out_ms: int = Field(default=0, ge=0, le=2000)
+    volume: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
 class VoiceAudioSegmentMeta(BaseModel):

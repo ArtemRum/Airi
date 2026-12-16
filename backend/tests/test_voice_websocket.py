@@ -295,3 +295,49 @@ def test_tts_failure_releases_connection_for_next_message(
             assert messages[0]["status"] == "completed"
             assert messages[1]["status"] == "failed"
             assert messages[1]["content"] == ""
+
+
+def test_voice_mode_asks_llm_for_contextual_disfluencies_and_keeps_them_in_text(settings: Settings) -> None:
+    provider = FakeProvider(tokens=["Нуу... ", "я бы здесь начала с причины."])
+    tts = FakeTTS(chunks_per_segment=1)
+    with TestClient(voice_client(settings, provider, tts)) as client:
+        session_id = new_session(client)
+        with client.websocket_connect("/api/v1/ws") as ws:
+            request_id = send_voice(ws, session_id)
+            events, _audio = read_until_completed(ws)
+            completed = next(event for event in events if event["type"] == "chat.completed")
+            assert completed["payload"]["content"] == "Нуу... я бы здесь начала с причины."
+            for segment_id in segment_ids(events):
+                ws.send_json({
+                    "type": "voice.playback.ack",
+                    "request_id": request_id,
+                    "payload": {"segment_id": segment_id},
+                })
+            while ws.receive_json()["type"] != "voice.playback.finished":
+                pass
+
+    system_prompt = provider.calls[0]["messages"][0]["content"]
+    assert "разговорные заминки" in system_prompt
+    assert "НЕПОСРЕДСТВЕННО ВНУТРИ" in system_prompt
+    assert "Сейчас подумаю" in system_prompt
+    assert tts.calls == ["Нуу... я бы здесь начала с причины."]
+
+
+def test_voice_disfluencies_can_be_disabled(settings: Settings) -> None:
+    provider = FakeProvider(tokens=["Привет!"])
+    disabled = settings.model_copy(update={"voice_natural_disfluencies_enabled": False})
+    with TestClient(voice_client(disabled, provider, FakeTTS(chunks_per_segment=1))) as client:
+        session_id = new_session(client)
+        with client.websocket_connect("/api/v1/ws") as ws:
+            request_id = send_voice(ws, session_id)
+            events, _audio = read_until_completed(ws)
+            for segment_id in segment_ids(events):
+                ws.send_json({
+                    "type": "voice.playback.ack",
+                    "request_id": request_id,
+                    "payload": {"segment_id": segment_id},
+                })
+            while ws.receive_json()["type"] != "voice.playback.finished":
+                pass
+    system_prompt = provider.calls[0]["messages"][0]["content"]
+    assert "разговорные заминки" not in system_prompt

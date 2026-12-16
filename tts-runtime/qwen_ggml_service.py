@@ -470,14 +470,77 @@ def _prepare_profile_filler_dir(
     return directory
 
 
-def _make_loopable(samples: object, sample_rate: int, crossfade_ms: int = 90) -> np.ndarray:
+def _make_loopable(samples: object, sample_rate: int, crossfade_ms: int = 120) -> np.ndarray:
+    """Trim attacks/releases, keep a stable voiced region, then crossfade its seam.
+
+    Repeating a whole TTS utterance repeats its consonant/onset every cycle. A loop
+    should instead contain the sustained middle of the vocalization, with the seam
+    blended before it reaches the browser's AudioBufferSourceNode.loop boundary.
+    """
     audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
+    if sample_rate < 8000 or audio.size < int(sample_rate * 0.18):
+        raise ValueError("Голосовая вставка слишком короткая для зацикливания")
+    peak = float(np.max(np.abs(audio)))
+    if peak < 1e-4:
+        raise ValueError("Qwen сгенерировал практически тишину")
+
+    frame = max(1, int(sample_rate * 0.02))  # 20 ms energy windows
+
+    def frame_rms(values: np.ndarray) -> np.ndarray:
+        count = int(np.ceil(values.size / frame))
+        padded = np.pad(values, (0, count * frame - values.size))
+        blocks = padded.reshape(count, frame)
+        return np.sqrt(np.mean(np.square(blocks), axis=1) + 1e-12)
+
+    # First remove silence and breath noise around the actual voiced material.
+    rms = frame_rms(audio)
+    active = np.flatnonzero(rms >= max(float(rms.max()) * 0.08, 0.0015))
+    if active.size:
+        start = max(0, int(active[0]) * frame - frame)
+        end = min(audio.size, (int(active[-1]) + 1) * frame + frame)
+        audio = audio[start:end]
+
+    # Then prefer the longest sustained/high-energy region, excluding the attack
+    # and release where the voice usually changes level or closes the sound.
+    rms = frame_rms(audio)
+    stable = rms >= max(float(rms.max()) * 0.48, 0.003)
+    runs: list[tuple[int, int]] = []
+    run_start: int | None = None
+    for index, is_stable in enumerate(stable.tolist() + [False]):
+        if is_stable and run_start is None:
+            run_start = index
+        elif not is_stable and run_start is not None:
+            runs.append((run_start, index))
+            run_start = None
+    if runs:
+        stable_start, stable_end = max(runs, key=lambda item: item[1] - item[0])
+        stable_start = max(0, stable_start * frame - frame // 2)
+        stable_end = min(audio.size, stable_end * frame + frame // 2)
+        candidate = audio[stable_start:stable_end]
+        if candidate.size >= int(sample_rate * 0.20):
+            audio = candidate
+
+    # A long phrase is unnecessary for an idle sound; keep a compact steady loop.
+    max_frames = int(sample_rate * 0.95)
+    if audio.size > max_frames:
+        center = audio.size // 2
+        half = max_frames // 2
+        audio = audio[center - half : center + (max_frames - half)]
+
+    # Remove a small DC offset before matching the tail to the head.
+    audio = audio - float(np.mean(audio))
     fade = min(int(sample_rate * crossfade_ms / 1000), audio.size // 4)
     if fade < 8:
-        return audio
-    phase = np.linspace(0.0, np.pi / 2.0, fade, dtype=np.float32)
-    seam = audio[-fade:] * np.cos(phase) + audio[:fade] * np.sin(phase)
-    return np.concatenate((audio[fade:-fade], seam)).astype(np.float32, copy=False)
+        raise ValueError(
+            "Устойчивый участок голоса слишком короткий для плавной петли"
+        )
+    alpha = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+    seam = audio[-fade:] * (1.0 - alpha) + audio[:fade] * alpha
+    loop = np.concatenate((audio[fade:-fade], seam)).astype(np.float32, copy=False)
+    if loop.size < int(sample_rate * 0.15):
+        raise ValueError("После подготовки петля стала слишком короткой")
+    return loop
 
 
 def _write_filler_wav(path: Path, samples: object, sample_rate: int) -> None:
@@ -559,7 +622,9 @@ def _generate_next_filler() -> dict[str, object]:
         seed = int.from_bytes(seed_raw[:4], "little") & 0x7FFFFFFF
         audio, sample_rate = _tts.synthesize(
             text=phrase["text"],
-            lang="Russian",
+            # Hmm / Uh are common neutral English disfluencies. The Base VoiceRef
+            # still supplies the timbre of the selected Russian-described profile.
+            lang="English",
             ref_spk_emb=voice_ref.ref_spk_emb,
             ref_codes=voice_ref.ref_codes,
             ref_text=reference_text,

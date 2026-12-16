@@ -62,3 +62,20 @@ def test_preserves_order() -> None:
         result.extend(buffer.feed(token))
     result.extend(buffer.flush())
     assert result == ["Раз.", "Два!", "Три?"]
+
+
+def test_ellipsis_before_lowercase_continuation_stays_in_same_sentence() -> None:
+    buffer = SentenceBuffer()
+    assert buffer.feed("Нуу...") == []
+    assert buffer.feed(" я бы здесь начала с причины. ") == [
+        "Нуу... я бы здесь начала с причины."
+    ]
+
+
+def test_ellipsis_before_new_uppercase_sentence_is_a_boundary() -> None:
+    buffer = SentenceBuffer()
+    assert buffer.feed("Я не уверена... Может быть, позже. ") == [
+        "Я не уверена...",
+        "Может быть, позже.",
+    ]
+    assert buffer.flush() == []

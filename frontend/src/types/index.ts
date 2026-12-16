@@ -79,6 +79,10 @@ export type ChatEvent =
         sample_rate: number
         channels: number
         byte_length: number
+        loop?: boolean
+        fade_in_ms?: number
+        fade_out_ms?: number
+        volume?: number
       }
     }
   | {

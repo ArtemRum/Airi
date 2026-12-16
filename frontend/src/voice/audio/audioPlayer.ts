@@ -7,6 +7,9 @@ interface SegmentState {
   played: number
   ended: boolean
   looping?: boolean
+  fadeInMs?: number
+  fadeOutMs?: number
+  volume?: number
 }
 
 interface ScheduledSource {
@@ -14,6 +17,9 @@ interface ScheduledSource {
   gain: GainNode
   segmentId: string
   looping: boolean
+  startAt: number
+  fadeInMs: number
+  targetVolume: number
 }
 
 export interface AudioPlayerHandlers {
@@ -61,13 +67,21 @@ export class AudioPlayer {
       const entry = this.scheduled.find(
         (item) => item.segmentId === segmentId && item.looping,
       )
-      // Короткое затухание предотвращает щелчок при остановке удерживаемого звука.
+      // Плавное затухание настраивается отдельно от длины аудиопетли.
+      // Текущий уровень рассчитываем по времени fade-in, чтобы не было скачка громкости.
       if (entry && this.context) {
         const now = this.context.currentTime
+        const elapsedMs = Math.max(0, (now - entry.startAt) * 1000)
+        const fadeProgress = entry.fadeInMs > 0
+          ? Math.min(1, elapsedMs / entry.fadeInMs)
+          : 1
+        const currentVolume = entry.targetVolume * fadeProgress
+        const fadeOutMs = Math.max(0, state.fadeOutMs ?? 220)
+        const stopAt = now + Math.max(0.005, fadeOutMs / 1000)
         entry.gain.gain.cancelScheduledValues(now)
-        entry.gain.gain.setValueAtTime(entry.gain.gain.value, now)
-        entry.gain.gain.linearRampToValueAtTime(0, now + 0.045)
-        entry.source.stop(now + 0.05)
+        entry.gain.gain.setValueAtTime(currentVolume, now)
+        entry.gain.gain.linearRampToValueAtTime(0, stopAt)
+        entry.source.stop(stopAt + 0.005)
       }
     }
     this.checkSegment(segmentId, state)
@@ -150,6 +164,9 @@ export class AudioPlayer {
       state.received += 1
       const shouldLoop = meta.loop === true && !state.ended
       state.looping = shouldLoop
+      state.fadeInMs = Math.max(0, Math.min(2000, meta.fade_in_ms ?? 180))
+      state.fadeOutMs = Math.max(0, Math.min(2000, meta.fade_out_ms ?? 220))
+      state.volume = Math.max(0, Math.min(1, meta.volume ?? 1))
       this.segments.set(meta.segment_id, state)
 
       const source = context.createBufferSource()
@@ -163,6 +180,9 @@ export class AudioPlayer {
         gain,
         segmentId: meta.segment_id,
         looping: shouldLoop,
+        startAt: 0,
+        fadeInMs: shouldLoop ? (state.fadeInMs ?? 180) : 0,
+        targetVolume: state.volume ?? 1,
       }
       this.scheduled.push(entry)
       if (shouldLoop) {
@@ -187,6 +207,16 @@ export class AudioPlayer {
       // Loop живёт до voice.segment.end. Для него нельзя планировать конечный nextTime.
       // Обычная фраза после barrier стартует сразу после мягкой остановки loop.
       const startAt = Math.max(context.currentTime, this.nextTime)
+      entry.startAt = startAt
+      if (shouldLoop && entry.fadeInMs > 0) {
+        gain.gain.setValueAtTime(0, startAt)
+        gain.gain.linearRampToValueAtTime(
+          entry.targetVolume,
+          startAt + entry.fadeInMs / 1000,
+        )
+      } else {
+        gain.gain.setValueAtTime(entry.targetVolume, startAt)
+      }
       source.start(startAt)
       this.nextTime = shouldLoop ? startAt : startAt + buffer.duration
     } catch (error) {

@@ -23,7 +23,8 @@ class FakeTalker:
 
     def synthesize(self, **kwargs):
         self.calls.append(kwargs)
-        return np.linspace(-0.2, 0.2, 2400, dtype=np.float32), 24000
+        time_axis = np.arange(24000, dtype=np.float32) / 24000
+        return 0.16 * np.sin(2 * np.pi * 180 * time_axis), 24000
 
 
 def make_profile(root: Path, profile_id: str, name: str) -> Path:
@@ -52,8 +53,8 @@ def configure_runtime(monkeypatch, tmp_path: Path):
     make_profile(profiles, "custom-voice", "Пользовательский голос")
     phrases.write_text(
         "# id|kind|mode|text\n"
-        "thinking_loop|thinking|loop|М-м-м-м-м…\n"
-        "thinking_hm|thinking|once|Хм, дай подумать…\n",
+        "thinking_loop|thinking|loop|Hmm.\n"
+        "hesitation_loop|hesitation|loop|Uh.\n",
         encoding="utf-8",
     )
     fake_talker = FakeTalker()
@@ -85,12 +86,13 @@ def test_idle_generator_creates_one_missing_phrase_per_call(monkeypatch, tmp_pat
     assert first["profile_id"] == "custom-voice"
     assert first["phrase_id"] == "thinking_loop"
     assert (fillers / "custom-voice" / "thinking_loop.wav").is_file()
-    assert not (fillers / "custom-voice" / "thinking_hm.wav").exists()
+    assert not (fillers / "custom-voice" / "hesitation_loop.wav").exists()
     assert talker.calls[0]["ref_text"] == "Привет, меня зовут Айри."
+    assert talker.calls[0]["lang"] == "English"
 
     second = qwen_ggml_service._generate_next_filler()
     assert second["status"] == "generated"
-    assert second["phrase_id"] == "thinking_hm"
+    assert second["phrase_id"] == "hesitation_loop"
 
     complete = qwen_ggml_service._generate_next_filler()
     assert complete["status"] == "complete"
@@ -116,7 +118,7 @@ def test_profile_replacement_invalidates_old_voice_fillers(monkeypatch, tmp_path
     # not a reuse of the previous profile's audio file.
     assert len(talker.calls) == 2
     assert (fillers / "custom-voice" / "thinking_loop.wav").is_file()
-    assert not (fillers / "custom-voice" / "thinking_hm.wav").exists()
+    assert not (fillers / "custom-voice" / "hesitation_loop.wav").exists()
 
 
 def test_catalog_edit_invalidates_only_the_changed_phrase(monkeypatch, tmp_path: Path) -> None:
@@ -124,12 +126,12 @@ def test_catalog_edit_invalidates_only_the_changed_phrase(monkeypatch, tmp_path:
     qwen_ggml_service._generate_next_filler()
     qwen_ggml_service._generate_next_filler()
     profile_dir = fillers / "custom-voice"
-    untouched_audio = (profile_dir / "thinking_hm.wav").read_bytes()
+    untouched_audio = (profile_dir / "hesitation_loop.wav").read_bytes()
     catalog = tmp_path / "filler_phrases.txt"
     catalog.write_text(
         "# id|kind|mode|text\n"
-        "thinking_loop|thinking|loop|М-м-м, новая формулировка…\n"
-        "thinking_hm|thinking|once|Хм, дай подумать…\n",
+        "thinking_loop|thinking|loop|Hmm there.\n"
+        "hesitation_loop|hesitation|loop|Uh.\n",
         encoding="utf-8",
     )
 
@@ -139,7 +141,7 @@ def test_catalog_edit_invalidates_only_the_changed_phrase(monkeypatch, tmp_path:
     assert regenerated["phrase_id"] == "thinking_loop"
     assert len(talker.calls) == 3
     assert (profile_dir / "thinking_loop.wav").is_file()
-    assert (profile_dir / "thinking_hm.wav").read_bytes() == untouched_audio
+    assert (profile_dir / "hesitation_loop.wav").read_bytes() == untouched_audio
 
 
 def test_idle_generator_distributes_work_between_voice_profiles(monkeypatch, tmp_path: Path) -> None:
@@ -168,3 +170,20 @@ def test_invalid_existing_wav_is_regenerated(monkeypatch, tmp_path: Path) -> Non
     assert result["phrase_id"] == "thinking_loop"
     assert len(talker.calls) == 1
     assert qwen_ggml_service._is_valid_filler_wav(profile_dir / "thinking_loop.wav")
+
+
+def test_loop_preparation_trims_attack_and_builds_a_continuous_seam() -> None:
+    sample_rate = 24000
+    duration = 1.8
+    time_axis = np.arange(int(sample_rate * duration), dtype=np.float32) / sample_rate
+    envelope = np.clip(time_axis / 0.25, 0.0, 1.0) * np.clip(
+        (duration - time_axis) / 0.25, 0.0, 1.0
+    )
+    samples = 0.18 * np.sin(2 * np.pi * 180 * time_axis) * envelope
+
+    loop = qwen_ggml_service._make_loopable(samples, sample_rate)
+
+    assert 0.15 <= loop.size / sample_rate <= 0.95
+    # The processed first and last samples meet without a large click at loop wrap.
+    assert abs(float(loop[0] - loop[-1])) < 0.08
+    assert float(np.max(np.abs(loop))) > 0.05

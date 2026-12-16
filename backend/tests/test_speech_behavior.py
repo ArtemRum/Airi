@@ -165,7 +165,7 @@ async def test_filler_is_played_when_next_segment_is_slow(tmp_path: Path) -> Non
     started = [event for event in writer.events if event["type"] == "voice.segment.started"]
     assert [event["payload"]["text"] for event in started] == [
         "Первая мысль.",
-        "м-м-м-м-м…",
+        "м-м-м…",
         "Вторая мысль.",
     ]
     assert [event["payload"]["filler"] for event in started] == [False, True, False]
@@ -452,7 +452,7 @@ async def test_neutral_long_wait_uses_thinking_fallback(tmp_path: Path) -> None:
         if event["type"] == "voice.segment.started" and event["payload"].get("filler")
     ]
     assert len(fillers) == 1
-    assert fillers[0]["payload"]["text"] == "м-м-м-м-м…"
+    assert fillers[0]["payload"]["text"] == "м-м-м…"
 
 
 async def test_one_loop_filler_covers_a_very_long_wait(tmp_path: Path) -> None:
@@ -498,6 +498,9 @@ async def test_one_loop_filler_covers_a_very_long_wait(tmp_path: Path) -> None:
         and event["payload"]["segment_id"].startswith("filler-")
     )
     assert audio_meta["payload"]["loop"] is True
+    assert audio_meta["payload"]["fade_in_ms"] == 180
+    assert audio_meta["payload"]["fade_out_ms"] == 220
+    assert audio_meta["payload"]["volume"] == 0.35
     # Loop остаётся открытым до готовности следующей фразы.
     filler_id = fillers[0]["payload"]["segment_id"]
     end = next(
@@ -524,12 +527,13 @@ def test_relative_filler_directory_resolves_from_backend_root(tmp_path: Path) ->
     assert config.speech_filler_dir.parent.parent.name == "models"
 
 
-def test_filler_library_marks_only_loop_named_wavs_as_loop(tmp_path: Path) -> None:
+def test_filler_library_uses_only_loop_assets_for_technical_gaps(tmp_path: Path) -> None:
     make_wav(tmp_path / "thinking_loop_1.wav")
     make_wav(tmp_path / "thinking_once_1.wav")
     library = FillerLibrary(tmp_path)
     assert library.available("thinking")
-    assert {item.loop for item in library._variants["thinking"]} == {False, True}
+    assert {item.loop for item in library._variants["thinking"]} == {True}
+    assert [item.name for item in library._variants["thinking"]] == ["thinking_loop_1.wav"]
 
 
 def test_default_delivery_pauses_leave_space_between_phrases() -> None:
@@ -540,8 +544,8 @@ def test_default_delivery_pauses_leave_space_between_phrases() -> None:
     assert plan_speech(emotion="empathetic").pause_after_ms >= 200
 
 
-def test_filler_threshold_defaults_to_one_second() -> None:
-    assert Settings.model_fields["speech_filler_threshold_ms"].default == 1000
+def test_filler_threshold_defaults_to_one_point_two_seconds() -> None:
+    assert Settings.model_fields["speech_filler_threshold_ms"].default == 1200
 
 
 def test_punctuation_adds_natural_pause_variation() -> None:
@@ -572,15 +576,16 @@ def test_custom_voice_filler_libraries_are_isolated(tmp_path: Path) -> None:
     custom_dir = settings.speech_filler_dir + "/custom-voice"
     Path(standard_dir).mkdir(parents=True, exist_ok=True)
     Path(custom_dir).mkdir(parents=True, exist_ok=True)
-    make_wav(Path(standard_dir) / "thinking_hm_01.wav")
-    make_wav(Path(custom_dir) / "thinking_hm_02.wav")
+    make_wav(Path(standard_dir) / "thinking_murmur_loop.wav")
+    make_wav(Path(custom_dir) / "thinking_murmur_loop.wav")
     phrases = read_filler_phrases(DEFAULT_PHRASES_FILE)
+    signature = phrases["thinking_murmur_loop"].signature
     (Path(standard_dir) / ".filler-manifest.json").write_text(
-        json.dumps({"version": 1, "phrases": {"thinking_hm_01": phrases["thinking_hm_01"].signature}}),
+        json.dumps({"version": 1, "phrases": {"thinking_murmur_loop": signature}}),
         encoding="utf-8",
     )
     (Path(custom_dir) / ".filler-manifest.json").write_text(
-        json.dumps({"version": 1, "phrases": {"thinking_hm_02": phrases["thinking_hm_02"].signature}}),
+        json.dumps({"version": 1, "phrases": {"thinking_murmur_loop": signature}}),
         encoding="utf-8",
     )
 
@@ -588,8 +593,9 @@ def test_custom_voice_filler_libraries_are_isolated(tmp_path: Path) -> None:
     custom = manager.get_filler_library("custom-voice")
     assert standard.stats["thinking"] == 1
     assert custom.stats["thinking"] == 1
-    assert standard.pick("thinking").phrase_id == "thinking_hm_01"
-    assert custom.pick("thinking").phrase_id == "thinking_hm_02"
+    assert standard.pick("thinking").phrase_id == "thinking_murmur_loop"
+    assert custom.pick("thinking").phrase_id == "thinking_murmur_loop"
+    assert standard._directory != custom._directory
 
 
 def test_manager_idle_clock_tracks_active_chat_operations(tmp_path: Path) -> None:
@@ -621,11 +627,11 @@ def test_custom_filler_library_ignores_wav_with_stale_phrase_signature(tmp_path:
     make_wav(directory / "thinking_custom.wav")
     catalog = tmp_path / "phrases.txt"
     catalog.write_text(
-        "thinking_custom|thinking|once|Хм, старая фраза…\n",
+        "thinking_custom|thinking|loop|М-м-м-м…\n",
         encoding="utf-8",
     )
     old_signature = FillerPhrase(
-        "thinking_custom", "thinking", "once", "Старый текст…"
+        "thinking_custom", "thinking", "loop", "Старый текст…"
     ).signature
     (directory / ".filler-manifest.json").write_text(
         json.dumps({"version": 1, "phrases": {"thinking_custom": old_signature}}),
@@ -637,11 +643,53 @@ def test_custom_filler_library_ignores_wav_with_stale_phrase_signature(tmp_path:
     assert not library.available("thinking")
 
 
-def test_default_filler_catalog_has_many_unique_variants() -> None:
-    from companion.voice.speech.library import DEFAULT_PHRASES_FILE, read_filler_phrases
+def test_default_filler_catalog_contains_only_context_free_vocal_loops() -> None:
+    from companion.voice.speech.library import DEFAULT_PHRASES_FILE, FillerLibrary, read_filler_phrases
 
     phrases = read_filler_phrases(DEFAULT_PHRASES_FILE)
-    assert len(phrases) >= 60
-    assert len({phrase.text for phrase in phrases.values()}) == len(phrases)
-    assert sum(phrase.kind == "thinking" for phrase in phrases.values()) >= 35
-    assert sum(phrase.kind == "hesitation" for phrase in phrases.values()) >= 20
+    assert set(phrases) == {"thinking_murmur_loop", "hesitation_vocal_loop"}
+    assert all(phrase.mode == "loop" for phrase in phrases.values())
+    assert {phrase.text for phrase in phrases.values()} == {"Hmm.", "Uh."}
+
+
+def test_semantic_prerecorded_clauses_are_rejected(tmp_path: Path) -> None:
+    from companion.voice.speech.library import FillerPhrase
+
+    make_wav(tmp_path / "thinking_canned_once.wav")
+    catalog = tmp_path / "phrases.txt"
+    catalog.write_text(
+        "thinking_canned_once|thinking|once|Сейчас я подумаю…\n",
+        encoding="utf-8",
+    )
+    phrases = read_filler_phrases(catalog)
+    library = FillerLibrary(tmp_path, phrases_file=catalog)
+    assert not library.available("thinking")
+
+
+def test_semantic_loop_phrase_is_rejected_from_technical_library(tmp_path: Path) -> None:
+    make_wav(tmp_path / "thinking_canned_loop.wav")
+    make_wav(tmp_path / "thinking_murmur_loop.wav")
+    catalog = tmp_path / "phrases.txt"
+    catalog.write_text(
+        "thinking_canned_loop|thinking|loop|Сейчас подумаю и отвечу…\n"
+        "thinking_murmur_loop|thinking|loop|М-м-м-м…\n",
+        encoding="utf-8",
+    )
+
+    library = FillerLibrary(tmp_path, phrases_file=catalog)
+
+    assert library.stats["thinking"] == 1
+    assert library.pick("thinking").phrase_id == "thinking_murmur_loop"
+
+
+def test_filler_library_localizes_generated_interjection_labels(tmp_path: Path) -> None:
+    make_wav(tmp_path / "thinking_murmur_loop.wav")
+    catalog = tmp_path / "phrases.txt"
+    catalog.write_text(
+        "thinking_murmur_loop|thinking|loop|Hmm.\n",
+        encoding="utf-8",
+    )
+    library = FillerLibrary(tmp_path, phrases_file=catalog)
+    filler = library.pick("thinking")
+    assert filler is not None
+    assert filler.label == "м-м-м…"

@@ -152,3 +152,23 @@ def test_unknown_expression_tag_is_hidden_and_falls_back_to_neutral() -> None:
 
     assert visible == "Окей."
     assert segments + buffer.flush() == [("Окей.", "neutral", "normal")]
+
+
+def test_spoken_hesitation_with_ellipsis_stays_attached_to_following_thought() -> None:
+    buffer = TaggedSentenceBuffer()
+    visible_parts = []
+    segments = []
+    for token in (
+        "[expression:thoughtful]Нуу...",
+        " я бы здесь сначала",
+        " посмотрела на причину.",
+    ):
+        visible, ready = buffer.consume(token)
+        visible_parts.append(visible)
+        segments.extend(ready)
+    segments.extend(buffer.flush())
+
+    assert "".join(visible_parts) == "Нуу... я бы здесь сначала посмотрела на причину."
+    assert [text for text, _, _ in segments] == [
+        "Нуу... я бы здесь сначала посмотрела на причину."
+    ]

@@ -5,6 +5,9 @@ from fastapi import Request, WebSocket
 from companion.core.config import Settings
 from companion.db.session import Database
 from companion.llm.protocol import LLMProvider
+from companion.memory.events import MemoryEventBus
+from companion.memory.protocol import MemoryEngine
+from companion.memory.service import MemoryService
 from companion.services.chat import ChatService
 from companion.services.profile import ProfileService
 from companion.voice.manager import VoiceManager
@@ -49,3 +52,19 @@ def get_ws_profile_service(websocket: WebSocket) -> ProfileService:
 
 def get_database_from_request(request: Request) -> Database:
     return request.app.state.database
+
+
+def get_memory_service(request: Request) -> MemoryService:
+    return request.app.state.memory_service
+
+
+def get_ws_memory_service(websocket: WebSocket) -> MemoryEngine:
+    return websocket.app.state.memory_service
+
+
+def get_memory_bus(request: Request) -> MemoryEventBus:
+    return request.app.state.memory_event_bus
+
+
+def get_ws_memory_bus(websocket: WebSocket) -> MemoryEventBus:
+    return websocket.app.state.memory_event_bus

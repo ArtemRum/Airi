@@ -10,10 +10,14 @@ from pydantic import ValidationError
 
 from companion.api.deps import (
     get_ws_chat_service,
+    get_ws_memory_bus,
+    get_ws_memory_service,
     get_ws_profile_service,
     get_ws_voice_manager,
 )
 from companion.db.repositories import MessageRepository
+from companion.memory.events import MemoryEventBus
+from companion.memory.protocol import MemoryEngine
 from companion.schemas.chat import ChatSendRequest
 from companion.schemas.events import (
     ChatCompleted,
@@ -77,6 +81,7 @@ class ActiveOperation:
         writer: EventWriter,
         manager: VoiceManager,
         profiles: ProfileService,
+        memory: MemoryEngine | None = None,
     ) -> None:
         self.request = request
         self.request_id = request.request_id
@@ -85,6 +90,7 @@ class ActiveOperation:
         self._writer = writer
         self._manager = manager
         self._profiles = profiles
+        self._memory = memory
         voice_profile_id = (
             request.voice_settings.profile_id
             if request.voice_settings is not None
@@ -100,6 +106,7 @@ class ActiveOperation:
         self._voice: VoiceOperation | None = None
         self._tracker: PlaybackTracker | None = None
         self._assistant_id: uuid.UUID | None = None
+        self._user_id: uuid.UUID | None = None
         self.interrupted = False
         self.done = asyncio.Event()
         self.task: asyncio.Task | None = None
@@ -146,7 +153,7 @@ class ActiveOperation:
                         payload=VoiceUnavailablePayload(
                             code="TTS_NOT_CONFIGURED",
                             message=self._manager.tts_error
-                            or "Локальный TTS-сервис недоступен. Проверьте его запуск и повторите запрос.",
+                            or "Локальный TTS недоступен. Проверьте запуск и повторите запрос.",
                         ),
                     )
                 )
@@ -209,6 +216,7 @@ class ActiveOperation:
             async for event in events:
                 if isinstance(event, ChatStarted):
                     self._assistant_id = event.payload.assistant_message_id
+                    self._user_id = event.payload.user_message_id
                 if isinstance(event, ChatCompleted) and self._voice is not None:
                     # LLM уже закончила, но все голосовые события должны уйти первыми
                     completed_event = event
@@ -224,6 +232,24 @@ class ActiveOperation:
                 if not self.interrupted and self._assistant_id is not None:
                     spoken = self._voice.spoken_text
                     await self._messages.set_status(self._assistant_id, "completed", spoken)
+                    if self._memory is not None:
+                        try:
+                            # Голосовой ход финализируется здесь один раз, после ACK
+                            # всех сегментов: spoken_text уже окончателен.
+                            await self._memory.record_turn(
+                                turn_id=self.request_id,
+                                session_id=self.request.session_id,
+                                user_message_id=self._user_id or self._assistant_id,
+                                assistant_message_id=self._assistant_id,
+                                user_content=self.request.content,
+                                assistant_content=spoken,
+                                response_mode="voice",
+                                model=self.request.model,
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Не удалось передать голосовой ход в память", exc_info=True
+                            )
                     await self._writer.event(
                         VoicePlaybackFinished(
                             request_id=self.request_id,
@@ -318,9 +344,19 @@ async def chat_websocket(
     service: ChatService = Depends(get_ws_chat_service),
     manager: VoiceManager = Depends(get_ws_voice_manager),
     profiles: ProfileService = Depends(get_ws_profile_service),
+    memory: MemoryEngine = Depends(get_ws_memory_service),
+    bus: MemoryEventBus = Depends(get_ws_memory_bus),
 ) -> None:
     await websocket.accept()
     writer = EventWriter(websocket)
+
+    async def forward_memory_events() -> None:
+        async with bus.subscribe() as queue:
+            while True:
+                event = await queue.get()
+                await writer.event(event)
+
+    memory_forwarder = asyncio.create_task(forward_memory_events())
     messages = MessageRepository(websocket.app.state.database)
     incoming: asyncio.Queue[tuple[str, str | None] | None] = asyncio.Queue()
     disconnected = asyncio.Event()
@@ -380,6 +416,7 @@ async def chat_websocket(
                     writer=writer,
                     manager=manager,
                     profiles=profiles,
+                    memory=memory,
                 )
                 active.start()
             elif isinstance(request, ChatInterruptRequest):
@@ -428,4 +465,5 @@ async def chat_websocket(
         if active is not None and not active.done.is_set():
             await active.cancel()
         receiver.cancel()
-        await asyncio.gather(receiver, return_exceptions=True)
+        memory_forwarder.cancel()
+        await asyncio.gather(receiver, memory_forwarder, return_exceptions=True)

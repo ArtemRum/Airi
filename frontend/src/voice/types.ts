@@ -42,6 +42,9 @@ export interface AudioSegmentMeta {
   channels: number
   byte_length: number
   loop?: boolean
+  fade_in_ms?: number
+  fade_out_ms?: number
+  volume?: number
 }
 
 export type MicrophonePermission = 'prompt' | 'granted' | 'denied' | 'unsupported'

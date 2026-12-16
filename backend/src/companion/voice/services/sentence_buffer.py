@@ -87,6 +87,32 @@ class SentenceBuffer:
 
             if char != ".":
                 continue
+            if index > 0 and text[index - 1] == ".":
+                # The first dot in a run already handled the full ellipsis.
+                continue
+
+            # An ellipsis often marks hesitation inside one spoken thought:
+            # «Нуу... я бы выбрала другой вариант». Do not turn the vocal
+            # hesitation into a separate TTS segment when the continuation is lowercase.
+            if index + 1 < len(text) and text[index + 1] == ".":
+                run_end = index + 1
+                while run_end < len(text) and text[run_end] == ".":
+                    run_end += 1
+                if run_end == len(text) and not final:
+                    return None  # wait for the continuation after the ellipsis
+                next_word = run_end
+                while next_word < len(text) and text[next_word].isspace():
+                    next_word += 1
+                if next_word >= len(text) and not final:
+                    return None
+                if next_word < len(text) and text[next_word].islower():
+                    continue
+                if final or next_word < len(text):
+                    end = run_end
+                    while end < len(text) and text[end] in _CLOSING:
+                        end += 1
+                    return end
+                continue
 
             preceding = text[index - 1] if index > 0 else ""
             following = text[index + 1] if index + 1 < len(text) else None

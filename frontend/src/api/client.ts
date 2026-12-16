@@ -11,6 +11,20 @@ import type {
   VoiceProfilesResponse,
   VoiceStatus,
 } from '../voice/types'
+import type {
+  MemoryActionResult,
+  MemoryAudit,
+  MemoryContextItem,
+  MemoryContextPreview,
+  MemoryCreatePayload,
+  MemoryDiagnostics,
+  MemoryImportResult,
+  MemoryItem,
+  MemoryItemDetail,
+  MemoryJob,
+  MemorySuggestion,
+  MemoryUpdatePayload,
+} from '../memory/types'
 
 const BASE_URL = '/api/v1'
 
@@ -130,4 +144,41 @@ export const api = {
       body: form,
     })
   },
+
+  memoryList: (params: URLSearchParams = new URLSearchParams()) =>
+    request<MemoryItem[]>(`/memory?${params.toString()}`),
+  memorySearch: (query: string, limit = 20) =>
+    request<MemoryContextItem[]>(
+      `/memory/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+    ),
+  memoryContext: (sessionId: string, query: string) =>
+    request<MemoryContextPreview>(
+      `/memory/context?session_id=${encodeURIComponent(sessionId)}&query=${encodeURIComponent(query)}`,
+    ),
+  memoryGet: (id: string) => request<MemoryItemDetail>(`/memory/${id}`),
+  memoryCreate: (payload: MemoryCreatePayload) =>
+    request<MemoryItem>('/memory', { method: 'POST', body: JSON.stringify(payload) }),
+  memoryUpdate: (id: string, payload: MemoryUpdatePayload) =>
+    request<MemoryItem>(`/memory/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  memoryDelete: (id: string) => request<void>(`/memory/${id}`, { method: 'DELETE' }),
+  memoryArchive: (id: string) => request<MemoryItem>(`/memory/${id}/archive`, { method: 'POST' }),
+  memoryRestore: (id: string) => request<MemoryItem>(`/memory/${id}/restore`, { method: 'POST' }),
+  memoryCore: () => request<MemoryItem[]>('/memory/core'),
+  memoryProspective: () => request<MemoryItem[]>('/memory/prospective'),
+  memorySetProspective: (id: string, state: string) =>
+    request<MemoryItem>(`/memory/prospective/${id}?state=${state}`, { method: 'PATCH' }),
+  memorySuggestions: () => request<MemorySuggestion[]>('/memory/suggestions'),
+  memoryAcceptSuggestion: (id: string) =>
+    request<MemoryActionResult>(`/memory/suggestions/${id}/accept`, { method: 'POST' }),
+  memoryRejectSuggestion: (id: string) =>
+    request<MemoryActionResult>(`/memory/suggestions/${id}/reject`, { method: 'POST' }),
+  memoryAudit: () => request<MemoryAudit[]>('/memory/audit'),
+  memoryJobs: () => request<MemoryJob[]>('/memory/jobs'),
+  memoryRuns: () => request<MemoryActionResult[]>('/memory/runs'),
+  memoryDiagnostics: () => request<MemoryDiagnostics>('/memory/diagnostics'),
+  memoryConsolidate: () => request<MemoryActionResult>('/memory/consolidations', { method: 'POST' }),
+  memoryReindex: () => request<MemoryActionResult>('/memory/reindex', { method: 'POST' }),
+  memoryExport: () => request<Record<string, unknown>>('/memory/export'),
+  memoryImport: (data: Record<string, unknown>) =>
+    request<MemoryImportResult>('/memory/import', { method: 'POST', body: JSON.stringify(data) }),
 }

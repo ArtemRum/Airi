@@ -1,6 +1,7 @@
 """Оркестрация чата: история, контекст, потоковый ответ и сохранение результата."""
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from typing import Literal, Protocol
@@ -9,6 +10,7 @@ from companion.core.config import Settings
 from companion.db.repositories import MessageRepository, SessionRepository
 from companion.db.session import Database
 from companion.llm.protocol import InvalidRequestError, LLMError, LLMProvider
+from companion.memory.protocol import MemoryEngine
 from companion.schemas.events import (
     ChatCompleted,
     ChatCompletedPayload,
@@ -21,8 +23,11 @@ from companion.schemas.events import (
     ChatStartedPayload,
 )
 from companion.services.profile import ProfileService
+from companion.voice.services.conversational_style import build_conversation_system_prompt
 from companion.voice.services.emotion import Emotion
 from companion.voice.services.tagged_text import TaggedSentenceBuffer
+
+logger = logging.getLogger(__name__)
 
 
 class VoiceSink(Protocol):
@@ -74,12 +79,14 @@ class ChatService:
         provider: LLMProvider,
         settings: Settings,
         profiles: ProfileService | None = None,
+        memory: MemoryEngine | None = None,
     ) -> None:
         self._sessions = SessionRepository(db)
         self._messages = MessageRepository(db)
         self._provider = provider
         self._settings = settings
         self._profiles = profiles
+        self._memory = memory
         self._locks: dict[uuid.UUID, asyncio.Lock] = {}
 
     async def generate(
@@ -122,7 +129,25 @@ class ChatService:
                 if self._profiles is not None
                 else self._settings.system_prompt
             )
+            system_prompt = build_conversation_system_prompt(
+                system_prompt,
+                response_mode=response_mode,
+                enabled=self._settings.voice_natural_disfluencies_enabled,
+            )
             context: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+            # Память дополняет историю, а не заменяет её. Ошибка извлечения
+            # не должна ломать обычное общение: продолжаем без блока памяти.
+            if self._memory is not None:
+                try:
+                    recalled = await self._memory.build_context(
+                        query=content, session_id=session_id
+                    )
+                    if recalled.prompt_block:
+                        context.append(
+                            {"role": "system", "content": recalled.prompt_block}
+                        )
+                except Exception:
+                    logger.warning("Не удалось извлечь память, отвечаем без неё", exc_info=True)
             context.extend(
                 {"role": message.role, "content": message.content}
                 for message in history
@@ -175,6 +200,26 @@ class ChatService:
                         self._messages.complete(assistant_message.id, full_content, model)
                     )
                     await asyncio.shield(self._sessions.touch(session_id))
+                    if self._memory is not None:
+                        try:
+                            # Быстрая запись хода; извлечение фактов через LLM
+                            # выполняется фоновой очередью, не задерживая ответ.
+                            await asyncio.shield(
+                                self._memory.record_turn(
+                                    turn_id=request_id,
+                                    session_id=session_id,
+                                    user_message_id=user_message.id,
+                                    assistant_message_id=assistant_message.id,
+                                    user_content=content,
+                                    assistant_content=full_content,
+                                    response_mode="text",
+                                    model=model,
+                                )
+                            )
+                        except Exception:
+                            logger.warning(
+                                "Не удалось поставить ход в очередь памяти", exc_info=True
+                            )
                 finished = True
                 yield ChatCompleted(
                     request_id=request_id,

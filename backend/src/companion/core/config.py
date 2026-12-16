@@ -57,15 +57,19 @@ class Settings(BaseSettings):
     voice_max_recording_seconds: int = 60
     voice_max_upload_mb: int = 10
     voice_max_audio_queue_bytes: int = 8_000_000
+    voice_natural_disfluencies_enabled: bool = True
 
     # Speech Behavior: естественная манера речи между сегментами
     speech_behavior_enabled: bool = True
     speech_fillers_enabled: bool = True
-    speech_filler_threshold_ms: int = 1000
+    speech_filler_threshold_ms: int = 1200
     speech_max_fillers_per_response: int = 4
     speech_min_segments_between_fillers: int = 1
     speech_delivery_instructions_enabled: bool = True
     speech_filler_dir: str = "./data/models/voice/fillers"
+    speech_filler_fade_in_ms: int = 180
+    speech_filler_fade_out_ms: int = 220
+    speech_filler_volume: float = 0.35
     speech_metrics_enabled: bool = True
     speech_filler_pregen_enabled: bool = True
     speech_filler_pregen_idle_seconds: int = 90
@@ -73,6 +77,51 @@ class Settings(BaseSettings):
     speech_filler_pregen_min_free_memory_mb: int = 2048
     speech_filler_pregen_max_load_per_cpu: float = 0.75
     speech_filler_pregen_max_gpu_load_percent: int = 35
+
+    # Memory Engine: компактный контекст и контролируемый захват эпизодов
+    memory_enabled: bool = True
+    memory_context_enabled: bool = True
+    memory_context_token_budget: int = 600
+    memory_context_max_items: int = 5
+    memory_context_candidate_limit: int = 100
+    memory_context_item_chars: int = 500
+    memory_core_max_items: int = 4
+    memory_capture_enabled: bool = True
+    memory_capture_min_chars: int = 40
+    memory_capture_max_chars: int = 1200
+    memory_capture_importance: float = Field(default=0.6, ge=0.0, le=1.0)
+    memory_capture_confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+
+    # Извлечение фактов через LLM (используется существующий LLMProvider)
+    memory_extraction_enabled: bool = True
+    memory_extraction_model: str = ""  # пусто — модель из завершённого хода
+    memory_extraction_timeout: float = 60.0
+    memory_extraction_min_chars: int = 30
+    memory_extraction_max_items: int = 12
+
+    # Фоновая очередь задач (SQLite, без внешнего брокера)
+    memory_job_enabled: bool = True
+    memory_job_poll_interval: float = 2.0
+    memory_job_lease_seconds: int = 120
+    memory_job_max_attempts: int = 3
+    memory_job_batch_size: int = 4
+
+    # Гибридный поиск
+    memory_embedding_enabled: bool = True
+    memory_embedding_model: str = ""  # пусто — семантический поиск выключен
+    memory_embedding_dimension: int = 768
+    memory_embedding_timeout: float = 20.0
+    memory_embedding_retry_delay: float = 30.0
+    memory_search_fts_limit: int = 10
+    memory_search_dense_limit: int = 10
+    memory_search_rrf_k: int = 60
+    memory_search_max_results: int = 15
+
+    # Sleep Engine и Prospective Memory
+    memory_consolidation_enabled: bool = True
+    memory_consolidation_idle_seconds: int = 900
+    memory_consolidation_interval_seconds: int = 3600
+    memory_prospective_check_interval: int = 300
 
 
 @lru_cache

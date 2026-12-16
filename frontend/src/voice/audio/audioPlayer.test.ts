@@ -3,6 +3,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AudioSegmentMeta } from '../types'
 import { AudioPlayer } from './audioPlayer'
 
+interface FakeGain {
+  gain: {
+    value: number
+    cancelScheduledValues: ReturnType<typeof vi.fn>
+    setValueAtTime: ReturnType<typeof vi.fn>
+    linearRampToValueAtTime: ReturnType<typeof vi.fn>
+  }
+  connect: ReturnType<typeof vi.fn>
+  disconnect: ReturnType<typeof vi.fn>
+}
+
 class FakeSource {
   onended: (() => void) | null = null
   connect = vi.fn()
@@ -22,6 +33,7 @@ class FakeAudioContext {
   state = 'running'
   destination = {}
   sources: FakeSource[] = []
+  gains: FakeGain[] = []
 
   constructor() {
     FakeAudioContext.instances.push(this)
@@ -41,7 +53,7 @@ class FakeAudioContext {
   }
 
   createGain() {
-    return {
+    const gain: FakeGain = {
       gain: {
         value: 1,
         cancelScheduledValues: vi.fn(),
@@ -51,6 +63,8 @@ class FakeAudioContext {
       connect: vi.fn(),
       disconnect: vi.fn(),
     }
+    this.gains.push(gain)
+    return gain
   }
 
   resume = vi.fn(async () => undefined)
@@ -114,6 +128,30 @@ describe('AudioPlayer', () => {
     expect(context.sources).toHaveLength(2)
     expect(context.sources[1].startAt).toBeGreaterThanOrEqual(context.currentTime)
     player.markSegmentEnd('after-loop')
+  })
+
+
+  it('плавно включает и выключает техническую петлю с заданной громкостью', async () => {
+    const player = new AudioPlayer({ onSegmentPlayed: vi.fn() })
+    await player.enqueue(
+      {
+        ...meta,
+        loop: true,
+        fade_in_ms: 180,
+        fade_out_ms: 220,
+        volume: 0.35,
+      },
+      data,
+    )
+    const context = FakeAudioContext.instances[0]
+    const gain = context.gains[0]
+    expect(gain.gain.setValueAtTime).toHaveBeenCalledWith(0, 0)
+    expect(gain.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.35, 0.18)
+
+    context.currentTime = 2
+    player.markSegmentEnd('segment-1')
+    expect(gain.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0, 2.22)
+    expect(context.sources[0].stop).toHaveBeenCalledWith(2.225)
   })
 
   it('не зацикливает filler, если end-event пришёл до подготовки AudioBuffer', async () => {

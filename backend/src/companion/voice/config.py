@@ -34,6 +34,9 @@ class VoiceConfig:
     speech_min_segments_between_fillers: int
     speech_delivery_instructions_enabled: bool
     speech_filler_dir: Path
+    speech_filler_fade_in_ms: int
+    speech_filler_fade_out_ms: int
+    speech_filler_volume: float
     speech_metrics_enabled: bool
     speech_filler_pregen_enabled: bool
     speech_filler_pregen_idle_seconds: int
@@ -80,6 +83,9 @@ class VoiceConfig:
             ),
             speech_delivery_instructions_enabled=settings.speech_delivery_instructions_enabled,
             speech_filler_dir=filler_dir,
+            speech_filler_fade_in_ms=max(0, min(1000, settings.speech_filler_fade_in_ms)),
+            speech_filler_fade_out_ms=max(0, min(1500, settings.speech_filler_fade_out_ms)),
+            speech_filler_volume=max(0.05, min(1.0, settings.speech_filler_volume)),
             speech_metrics_enabled=settings.speech_metrics_enabled,
             speech_filler_pregen_enabled=settings.speech_filler_pregen_enabled,
             speech_filler_pregen_idle_seconds=max(10, settings.speech_filler_pregen_idle_seconds),

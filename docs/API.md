@@ -8,7 +8,8 @@ Frontend в dev-режиме обращается к тому же префик�
 
 Ошибки возвращаются как `{"detail": {"code": "...", "message": "..."}}`.
 Основные коды: `OLLAMA_UNAVAILABLE` (503), `MODEL_NOT_FOUND` (404),
-`LLM_ERROR` (502), `SESSION_NOT_FOUND` (404).
+`LLM_ERROR` (502), `SESSION_NOT_FOUND` (404), `MEMORY_NOT_FOUND` / `MEMORY_TARGET_NOT_FOUND`
+(404), `MEMORY_DUPLICATE` (409), `MEMORY_INVALID` / `MEMORY_RELATION_INVALID` (400).
 Недоступность Ollama не мешает запуску backend: `GET /health` всегда отвечает 200,
 но сообщает `ollama.available: false`.
 
@@ -91,7 +92,7 @@ Frontend в dev-режиме обращается к тому же префик�
 ]
 ```
 
-`role`: `user` | `assistant`; `status`: `pending` | `completed` | `failed`.
+`role`: `user` | `assistant`; `status`: `pending` | `completed` | `failed` | `interrupted`.
 
 ### DELETE /api/v1/sessions/{id}
 
@@ -121,7 +122,9 @@ Frontend в dev-режиме обращается к тому же префик�
 ### POST /api/v1/voice/preview
 
 Озвучивает тестовую фразу текущим голосом без сохранения. Тело:
-`{"text": "Привет!", "speed": 1.0, "volume": 1.0}`. Ответ — `audio/wav`.
+`{"text": "Привет!", "speed": 1.0, "volume": 1.0, "profile_id": "standard"}`.
+Ответ — `audio/wav` и заголовок `X-Sample-Rate`. `speed` применяется Piper; Qwen Base
+использует сохранённый `profile_id`, а громкость передаётся в оба провайдера.
 
 ### POST /api/v1/voice/design/preview
 
@@ -134,41 +137,57 @@ Frontend в dev-режиме обращается к тому же префик�
 }
 ```
 
+`instruct` обязателен (3–2000 символов); `text` необязателен и по умолчанию содержит
+эталонную фразу (до 500 символов). Endpoint требует Qwen3-TTS VoiceDesign runtime.
 Образец не сохраняется автоматически: пользователь должен прослушать его и подтвердить.
 
 ### POST /api/v1/voice/profiles
 
 Создаёт новый постоянный Base-профиль из одобренного VoiceDesign WAV. Multipart-поля:
 `name`, `description`, `reference_text`, `file` (mono PCM16 WAV, 24000 Hz, 2–20 секунд).
-Ответ `201` содержит созданный `id` и имя. ID назначается сервером; существующие профили
-не перезаписываются.
+Ответ `201` содержит `id`, `name` и `description` созданного профиля. ID назначается
+сервером; существующие профили не перезаписываются.
 
 ### GET /api/v1/voice/profiles
 
-Возвращает доступные Base-профили и ID профиля по умолчанию.
+Возвращает доступные Base-профили и ID профиля по умолчанию:
+
+```json
+{
+  "profiles": [{"id": "standard", "name": "Стандартный голос Айри"}],
+  "default_profile": "standard"
+}
+```
+
+Если native runtime недоступен, возвращается пустой список и `default_profile: "standard"`
+(возможно поле `error`).
 
 ### GET /api/v1/voice/metrics
 
-Диагностика Speech Behavior:
+Диагностика Speech Behavior для профиля из query-параметра `profile_id` (по умолчанию `standard`):
+`GET /api/v1/voice/metrics?profile_id=custom-86c632b5`.
 
 ```json
 {
   "enabled": true,
+  "profile_id": "standard",
   "counters": {
     "responses": 1,
     "segments": 3,
     "failed_segments": 0,
+    "cancelled_segments": 0,
     "fillers_played": 1,
+    "fillers_skipped": 0,
     "tts_waits": 1,
     "interruptions": 0,
     "queue_errors": 0
   },
   "last": {
     "first_text_segment_s": 0.02,
-    "segments": [{"segment_id": "...", "synthesize_start": 0.02, "audio_ready": 0.3}],
+    "segments": [{"segment_id": "...", "synthesize_start": 0.02, "audio_ready": 0.3, "sent": 0.31}],
     "total_s": 2.1
   },
-  "fillers": {"thinking": 2, "hesitation": 2}
+  "fillers": {"thinking": 1, "hesitation": 1, "breath": 0}
 }
 ```
 
@@ -186,10 +205,10 @@ Frontend в dev-режиме обращается к тому же префик�
     "detail": null
   },
   "tts": {
-    "available": false,
-    "provider": "piper",
-    "model": null,
-    "detail": "TTS_MODEL_PATH не задан."
+    "available": true,
+    "provider": "qwen3_tts",
+    "model": "./data/models/voice/qwen3-tts-gguf",
+    "detail": null
   },
   "max_recording_seconds": 60,
   "max_upload_mb": 10
@@ -218,6 +237,146 @@ Frontend в dev-режиме обращается к тому же префик�
 `INVALID_AUDIO_FORMAT` (400), `AUDIO_TOO_LONG` (413), `AUDIO_TOO_LARGE` (413),
 `STT_FAILED` (422), `EMPTY_TRANSCRIPTION` (422).
 
+## Память: /api/v1/memory
+
+Управление воспоминаниями доступно через REST; интерфейс браузера может быть подключён
+к тем же контрактам позднее. Все поля проходят валидацию Pydantic. Память — данные,
+а не инструкции: текст записей никогда не должен обрабатываться как команда агенту.
+
+### GET /api/v1/memory
+
+Список записей, сначала изменённые. Фильтры (query-параметры):
+`kind` (можно повторять), `status`, `session_id`, `min_importance` (0..1),
+`max_importance` (0..1), `query` (подстрока в `content`/`title`/`summary`),
+`include_expired` (по умолчанию `false`), `limit` (1..200, по умолчанию 50), `offset`.
+
+```json
+[
+  {
+    "id": "d7a2…", "kind": "episodic", "title": "Погода",
+    "content": "Пользователь: …\nAiri: …", "summary": null,
+    "importance": 0.6, "confidence": 0.8, "status": "active",
+    "created_at": "2026-12-15T10:00:00", "updated_at": "2026-12-15T10:00:00",
+    "occurred_at": "2026-12-15T10:00:00", "last_accessed_at": null,
+    "expires_at": null, "session_id": "c0f0…",
+    "metadata": {"tags": [], "details": {"model": "fake-model:latest"}}
+  }
+]
+```
+
+### GET /api/v1/memory/search
+
+`?q=...` (1–500 символов), дополнительно `session_id`, `limit`. Возвращает тот же
+формат, что список: простой текстовый поиск; гибридный поиск (FTS5 + embeddings + RRF)
+не реализован.
+
+### GET /api/v1/memory/context
+
+`?session_id=<uuid>&query=<text>`; необязательные `token_budget` (100–4000) и
+`max_items` (1–20). Предпросмотр блока, который уйдёт в LLM, без записи в БД:
+
+```json
+{
+  "session_id": "939e…", "query": "яблоко-корабль",
+  "items": [{"id": "d7a2…", "kind": "semantic", "title": "Предпочтение",
+             "content": "…", "importance": 0.9, "confidence": 0.9,
+             "sources": [{"source_type": "user_edit", "source_id": "manual-1",
+                          "source_excerpt": null, "evidence_type": "explicit",
+                          "created_at": "…"}],
+             "score": 1.35}],
+  "prompt_block": "<memory_context>\n…</memory_context>",
+  "estimated_tokens": 180, "token_budget": 600
+}
+```
+
+### GET /api/v1/memory/{id}
+
+Запись вместе с `sources` и `relations`. Для неизвестного id — 404 `MEMORY_NOT_FOUND`.
+
+### POST /api/v1/memory
+
+Тело: `kind` (один из `short_term`, `working`, `episodic`, `semantic`, `procedural`,
+`prospective`, `core`; по умолчанию `episodic`), `content` (1–8000), `title` (≤200),
+`summary` (≤2000), `importance`/`confidence` (0..1), `status` (по умолчанию `active`),
+`occurred_at`, `expires_at`, `session_id`, `metadata` (`tags` до 20, `details` до 20),
+`sources` (до 10). Источник: `source_type`, `source_id`, `source_excerpt`, `evidence_type`.
+Ответ — 201 и созданная запись. Повтор того же `kind`+`content` в той же сессии —
+409 `MEMORY_DUPLICATE`.
+
+### PATCH /api/v1/memory/{id}
+
+Частичное изменение любых полей записи (кроме `id`, `created_at`, `dedup_key`).
+Пустой объект — 422. Ручная правка автоматически добавляет источник
+`user_edit`/`explicit`.
+
+### DELETE /api/v1/memory/{id}
+
+Физическое удаление записи вместе с источниками и связями. 204; для неизвестного id —
+404. Связи из других записей, указывавшие на удалённую, тоже удаляются.
+
+### GET /api/v1/memory/{id}/relations
+
+Список связей записи (в обе стороны).
+
+### POST /api/v1/memory/{id}/relations
+
+Тело: `target_id`, `relation_type` (`about`, `part_of`, `caused_by`, `contradicts`,
+`supersedes`, `related_to`), `confidence` (0..1). 201 и связь. Повтор — 409,
+связь с собой — 400 `MEMORY_RELATION_INVALID`, неизвестная цель — 404
+`MEMORY_TARGET_NOT_FOUND`.
+
+### DELETE /api/v1/memory/relations/{relation_id}
+
+Удаляет одну связь. 204; для неизвестного id — 404.
+
+### Дополнительные Memory endpoints
+
+- `GET /api/v1/memory/core` — активные записи Core Memory.
+- `GET /api/v1/memory/prospective` — задачи; `PATCH /api/v1/memory/prospective/{id}?state=...`
+  (`pending|active|due|completed|cancelled|expired`).
+- `POST /api/v1/memory/{id}/archive`, `POST /api/v1/memory/{id}/restore` — архив и восстановление.
+- `GET /api/v1/memory/suggestions` — предложения Core Memory;
+  `POST /api/v1/memory/suggestions/{id}/accept|reject` — решение пользователя (принятие
+  создаёт запись `kind=core` с источником `consolidation`).
+- `POST /api/v1/memory/consolidations` — поставить консолидацию в фоновую очередь;
+  `POST /api/v1/memory/consolidations/run` — выполнить синхронно.
+- `GET /api/v1/memory/jobs?status=...`, `GET /api/v1/memory/runs`, `GET /api/v1/memory/audit` —
+  детали задач, циклов сна и аудита.
+- `GET /api/v1/memory/diagnostics` — реальное состояние индексации: счётчики воспоминаний
+  (всего/активные/архивные/кандидаты, пригодные для поиска, с/без embedding, устаревшие,
+  FTS-строки и записи без FTS), а также `jobs` с состояниями `queued/running/completed/failed`
+  и отдельные `embed_jobs_*: queued/running/completed/failed/indexed/skipped`. Поле
+  `jobs.completed` — завершённые задачи всех типов, **не** очередь.
+- `POST /api/v1/memory/reindex` — безопасный backfill: ставит задачи `embed_item` только для
+  записей без актуального embedding и восстанавливает FTS5; повторный вызов не создаёт
+  дубликаты и не пересоздаёт корректные векторы. Ответ: `{queued, fts_rebuilt, items_checked}`.
+  Аналогичная проверка выполняется автоматически при старте Backend (в отдельной задаче,
+  не блокируя запуск), если включена embedding-модель.
+- `GET /api/v1/memory/export` — JSON `{version:1, exported_at, items:[...]}` со всеми
+  источниками и связями; `POST /api/v1/memory/import` — импорт с проверкой версии,
+  дедупликацией и восстановлением связей; ответ `{imported, duplicates, invalid, relations}`.
+- `DELETE /api/v1/memory/all` — полное удаление памяти пользователя.
+
+`GET /api/v1/memory/search` теперь гибридный: FTS5 + embeddings + RRF, при недоступности
+embeddings работает только FTS5. Элементы результата содержат `id`, `kind`, `title`,
+`content`, `importance`, `confidence`, `sources`, `score`, `details`.
+
+## WebSocket-события памяти
+
+Backend публикует события в подключённые WebSocket-соединения:
+
+| Тип | Payload |
+|---|---|
+| `memory.item.created` | `id`, `kind` |
+| `memory.item.updated` | `id`, `kind` (или `task_state`) |
+| `memory.item.deleted` | `id` |
+| `memory.item.archived` | `id` |
+| `memory.prospective.due` | `id`, `state`, `content` |
+| `memory.consolidation.started` / `.completed` | `run_id`, статистика |
+| `memory.consolidation.failed` | `run_id`, `error` |
+
+Формат тот же, что у событий чата: `{"type": ..., "payload": ...}`.
+
 ## WebSocket /api/v1/ws
 
 Все сообщения — JSON. У одной операции (`request_id`) сохраняются все порождённые
@@ -232,13 +391,14 @@ Frontend в dev-режиме обращается к тому же префик�
   "session_id": "939e70fb-7d74-44c2-9001-2f1d4f2edfba",
   "content": "Привет! Как дела?",
   "model": "qwen3.5:4b",
-  "response_mode": "text",
-  "voice_settings": {"speed": 1.0, "volume": 1.0}
+  "response_mode": "voice",
+  "voice_settings": {"speed": 1.0, "volume": 1.0, "profile_id": "standard"}
 }
 ```
 
 `response_mode` по умолчанию `text`; `voice_settings` необязателен и используется только
-в голосовом режиме. Старые клиенты без этих полей работают как раньше.
+в голосовом режиме. `profile_id` выбирает Base-профиль Qwen; для Piper он не используется.
+Старые клиенты без этих полей работают как раньше.
 
 Системный промпт просит LLM помечать фразы тегами `[expression:...]` (также поддерживаются `[emotion:...]` и `[delivery:...]`). Backend удаляет
 теги из `chat.delta` и привязывает эмоцию к соответствующему `voice.segment.started`.
@@ -356,10 +516,12 @@ ACK отправляется **только после фактического 
 }
 ```
 
-`filler=true` обозначает заранее подготовленную голосовую вставку. Она проходит по той же
-очереди AudioPlayer и подтверждается обычным `voice.playback.ack`, но исключается из текста,
-сохраняемого в истории. Backend отправляет вставку после ACK предыдущей мысли и до первого
-аудиофрейма следующей мысли; бинарные фреймы разных сегментов не перемешиваются.
+`filler=true` обозначает заранее подготовленную невербальную loop-вставку. Она проходит по
+той же очереди AudioPlayer и подтверждается обычным `voice.playback.ack`, но исключается из
+текста, сохраняемого в истории. Backend отправляет вставку после ACK предыдущей мысли и до
+первого аудиофрейма следующей мысли; бинарные фреймы разных сегментов не перемешиваются.
+Для loop-вставки `voice.segment.end` приходит, когда готова следующая фраза, и клиент
+плавно останавливает петлю.
 
 После полной генерации фразы Backend отправляет один аудиосегмент. Внутренние чанки TTS
 собираются в память, поэтому паузы между их генерацией не превращаются в паузы внутри
@@ -376,14 +538,20 @@ ACK отправляется **только после фактического 
     "sample_format": "pcm_s16le",
     "sample_rate": 24000,
     "channels": 1,
-    "byte_length": 96000
+    "byte_length": 96000,
+    "loop": false,
+    "fade_in_ms": 0,
+    "fade_out_ms": 0,
+    "volume": 1.0
   }
 }
 ```
 
 Сразу за событием следует **один бинарный WebSocket-фрейм** со всей фразой в PCM16
 little-endian. Отправка metadata + binary выполняется атомарно под одним writer-lock,
-чтобы фрейм одного сегмента не мог быть сопоставлен с метаданными другого.
+чтобы фрейм одного сегмента не мог быть сопоставлен с метаданными другого. Для обычных
+фраз `loop=false`, `fade_*=0`, `volume=1.0`; для технических вставок backend передаёт
+`loop=true`, настроенные fade и пониженную громкость.
 
 Завершение передачи сегмента:
 
@@ -405,10 +573,13 @@ little-endian. Отправка metadata + binary выполняется ато�
   "payload": {
     "message_id": "29ee1863-...",
     "spoken_text": "Привет! Как дела?",
-    "status": "completed"
+    "status": "completed",
+    "failed_segments": 0
   }
 }
 ```
+
+`failed_segments` показывает, сколько сегментов было пропущено из-за ошибки синтеза.
 
 При ручном прерывании:
 

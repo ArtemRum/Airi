@@ -120,18 +120,65 @@ def load_tts(args: argparse.Namespace, talker: Path, codec: Path):
     return QwenTTS(**kwargs)
 
 
-def make_loopable(samples: np.ndarray, sample_rate: int, crossfade_ms: int = 90) -> np.ndarray:
-    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+def make_loopable(samples: np.ndarray, sample_rate: int, crossfade_ms: int = 120) -> np.ndarray:
+    """Keep the sustained center of a vocalization and crossfade its loop seam."""
+    audio = np.nan_to_num(np.asarray(samples, dtype=np.float32).reshape(-1), nan=0.0)
+    if sample_rate < 8000 or audio.size < int(sample_rate * 0.18):
+        raise ValueError("Голосовая вставка слишком короткая для зацикливания")
+    if float(np.max(np.abs(audio))) < 1e-4:
+        raise ValueError("Qwen сгенерировал практически тишину")
+    frame = max(1, int(sample_rate * 0.02))
+
+    def frame_rms(values: np.ndarray) -> np.ndarray:
+        count = int(np.ceil(values.size / frame))
+        padded = np.pad(values, (0, count * frame - values.size))
+        return np.sqrt(np.mean(np.square(padded.reshape(count, frame)), axis=1) + 1e-12)
+
+    rms = frame_rms(audio)
+    active = np.flatnonzero(rms >= max(float(rms.max()) * 0.08, 0.0015))
+    if active.size:
+        start = max(0, int(active[0]) * frame - frame)
+        end = min(audio.size, (int(active[-1]) + 1) * frame + frame)
+        audio = audio[start:end]
+    rms = frame_rms(audio)
+    stable = rms >= max(float(rms.max()) * 0.48, 0.003)
+    runs: list[tuple[int, int]] = []
+    run_start: int | None = None
+    for index, is_stable in enumerate(stable.tolist() + [False]):
+        if is_stable and run_start is None:
+            run_start = index
+        elif not is_stable and run_start is not None:
+            runs.append((run_start, index))
+            run_start = None
+    if runs:
+        start, end = max(runs, key=lambda item: item[1] - item[0])
+        candidate_start = max(0, start * frame - frame // 2)
+        candidate_end = min(audio.size, end * frame + frame // 2)
+        candidate = audio[candidate_start:candidate_end]
+        if candidate.size >= int(sample_rate * 0.20):
+            audio = candidate
+    maximum = int(sample_rate * 0.95)
+    if audio.size > maximum:
+        center = audio.size // 2
+        half = maximum // 2
+        audio = audio[center - half:center + maximum - half]
+    audio = audio - float(np.mean(audio))
     fade = min(int(sample_rate * crossfade_ms / 1000), audio.size // 4)
     if fade < 8:
-        return audio
-    phase = np.linspace(0.0, np.pi / 2.0, fade, dtype=np.float32)
-    seam = audio[-fade:] * np.cos(phase) + audio[:fade] * np.sin(phase)
-    return np.concatenate((audio[fade:-fade], seam)).astype(np.float32, copy=False)
+        raise ValueError(
+            "Устойчивый участок голоса слишком короткий для плавной петли"
+        )
+    alpha = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+    seam = audio[-fade:] * (1.0 - alpha) + audio[:fade] * alpha
+    loop = np.concatenate((audio[fade:-fade], seam)).astype(np.float32, copy=False)
+    if loop.size < int(sample_rate * 0.15):
+        raise ValueError("После подготовки петля стала слишком короткой")
+    return loop
 
 
 def write_wav(path: Path, samples: np.ndarray, sample_rate: int) -> None:
-    audio = np.nan_to_num(np.asarray(samples, dtype=np.float32).reshape(-1), nan=0.0, posinf=1.0, neginf=-1.0)
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
     if audio.size == 0 or sample_rate < 8000:
         raise ValueError("Qwen вернул некорректное аудио")
     pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2")
@@ -240,7 +287,7 @@ def main() -> int:
             seed = int.from_bytes(seed_bytes[:4], "little") & 0x7FFFFFFF
             audio, sample_rate = tts.synthesize(
                 text=item["text"],
-                lang="Russian",
+                lang="English",
                 ref_spk_emb=voice_ref.ref_spk_emb,
                 ref_codes=voice_ref.ref_codes,
                 ref_text=reference_text,

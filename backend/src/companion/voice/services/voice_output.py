@@ -375,6 +375,9 @@ class VoiceOperation:
         channels: int,
         sample_format: str,
         loop: bool = False,
+        fade_in_ms: int = 0,
+        fade_out_ms: int = 0,
+        volume: float = 1.0,
     ) -> bool:
         """Отправляет целую фразу одним бинарным WS-фреймом."""
         if not data or self._stopped.is_set():
@@ -397,6 +400,9 @@ class VoiceOperation:
                 channels=channels,
                 byte_length=len(data),
                 loop=loop,
+                fade_in_ms=fade_in_ms,
+                fade_out_ms=fade_out_ms,
+                volume=volume,
             ),
         )
 
@@ -435,6 +441,9 @@ class VoiceOperation:
                 channels=1,
                 sample_format="pcm_s16le",
                 loop=filler.loop,
+                fade_in_ms=self._config.speech_filler_fade_in_ms if filler.loop else 0,
+                fade_out_ms=self._config.speech_filler_fade_out_ms if filler.loop else 0,
+                volume=self._config.speech_filler_volume if filler.loop else 1.0,
             )
             if not sent:
                 self._tracker.discard(segment_id)
