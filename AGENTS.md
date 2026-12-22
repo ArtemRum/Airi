@@ -125,8 +125,9 @@ cd frontend && npm run dev -- --host 127.0.0.1
 cd tts-runtime && .venv-ggml-opt/bin/python qwen_ggml_service.py
 ```
 
-Или `make dev` / `bash scripts/dev.sh` из корня (запускают только backend и frontend;
-Qwen runtime запускается отдельно).
+Или `make dev` / `bash scripts/dev.sh` из корня — поднимает все три процесса сразу
+(backend, frontend и Qwen3-TTS runtime в существующем `tts-runtime/.venv-ggml-opt`);
+Ctrl-C завершает все группы процессов. Отдельные команды выше остаются доступными.
 
 ## Команды проверки
 

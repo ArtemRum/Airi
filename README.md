@@ -88,8 +88,8 @@ npm run dev -- --host 127.0.0.1
 ```
 
 Откройте <http://127.0.0.1:5173>. Vite проксирует `/api`, включая WebSocket, на backend.
-Одной командой: `make dev` или `bash scripts/dev.sh` (поднимают только backend и frontend;
-Qwen runtime запускается отдельно, см. выше).
+Одной командой: `make dev` или `bash scripts/dev.sh` — поднимает backend, frontend
+и Qwen3-TTS runtime вместе; Ctrl-C останавливает все три сервиса.
 
 ## Первый запуск
 
