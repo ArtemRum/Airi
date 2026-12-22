@@ -119,21 +119,16 @@ class MemoryRepository:
     async def candidates(
         self, session_id: uuid.UUID | None, limit: int
     ) -> list[MemoryItem]:
-        """Ограниченный набор кандидатов: записи текущей сессии и общие записи.
+        """Активные неистёкшие кандидаты для поиска, включая прошлые сессии.
 
-        core-записи ``session_id IS NULL`` включаются всегда; остальные общие
-        записи тоже доступны, но ранжирование решает, попадут ли они в prompt.
+        ``session_id`` сохранён в сигнатуре для совместимости вызовов. Память
+        локальная и однопользовательская: факты, извлечённые в предыдущем разговоре,
+        должны быть доступны в новом. Ранжирование (FTS5 + embeddings + RRF)
+        решает, какие из них попадут в prompt.
         """
         async with self._db.session() as session:
             now = utcnow()
             stmt = select(MemoryItem).where(MemoryItem.status == "active")
-            if session_id is not None:
-                stmt = stmt.where(
-                    or_(
-                        MemoryItem.session_id.is_(None),
-                        MemoryItem.session_id == session_id,
-                    )
-                )
             stmt = (
                 stmt.where(
                     or_(

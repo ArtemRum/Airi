@@ -1,5 +1,6 @@
 """Тесты индексации: backfill, идемпотентность, ошибки и диагностика."""
 
+import json
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -10,15 +11,33 @@ from sqlalchemy import text
 
 from companion.core.config import Settings
 from companion.db.models import utcnow
+from companion.db.repositories import SessionRepository
 from companion.db.session import Database
 from companion.memory.embeddings import (
     EmbeddingPermanentError,
     EmbeddingTemporaryError,
 )
 from companion.memory.jobs import JobRunner
-from companion.memory.service import MemoryService
+from companion.memory.service import MemoryService, _norm_uuid
 from companion.memory.store import MemoryStore
 from companion.schemas.memory import MemoryItemCreate, MemoryItemUpdate
+from companion.services.chat import ChatService
+from tests.fakes import FakeProvider
+
+
+class SynonymEmbeddings:
+    """Один вектор для «борщ/блюдо», другой для всех остальных текстов."""
+
+    model = "fake-embed"
+    dimension = 4
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        return [
+            [1.0, 0.0, 0.0, 0.0]
+            if any(word in text.lower() for word in ("борщ", "блюдо"))
+            else [0.0, 1.0, 0.0, 0.0]
+            for text in texts
+        ]
 
 
 class ControlledEmbeddings:
@@ -254,4 +273,111 @@ async def test_diagnostics_reports_real_counters(tmp_path: Path) -> None:
         "embed_jobs_skipped",
     ):
         assert key in diagnostics
+    await database.close()
+
+
+async def test_disabled_model_keeps_fts_search(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path, memory_embedding_model="")
+    embeddings = ControlledEmbeddings()
+    embeddings.model = ""
+    service, database, store = await make(tmp_path, settings, embeddings)
+    item = await service.create(
+        MemoryItemCreate(kind="semantic", content="Уникальный маркер FTSTest без модели")
+    )
+    assert str(item.id) in await store.fts_search('"FTSTest"', 10)
+    async with database.session() as session:
+        count = await session.execute(text("SELECT count(*) FROM memory_embeddings"))
+        assert count.scalar_one() == 0
+    diagnostics = await service.search_diagnostics()
+    assert diagnostics["embedding_enabled"] is False
+    assert diagnostics["items_without_embedding"] == 1
+    assert diagnostics["fts_rows"] == 1
+    assert await service.index_item(item.id) == {
+        "indexed": False,
+        "skipped": True,
+        "reason": "embeddings_disabled",
+    }
+    ranked = await service.search("FTSTest", None)
+    assert any(found.id == item.id for found in ranked)
+    await database.close()
+
+
+async def test_dense_search_finds_reformulated_query(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path)
+    service, database, store = await make(tmp_path, settings, SynonymEmbeddings())
+    item = await service.create(
+        MemoryItemCreate(
+            kind="semantic",
+            content="Аня по выходным готовит борщ и запекает яблоки",
+        )
+    )
+    await service.index_item(item.id)
+
+    # В тексте нет слов «домашнее», «блюдо» или «готовят» — FTS ничего не найдёт.
+    assert await store.fts_search('"блюдо"', 10) == []
+    ranked = await service.search("какое домашнее блюдо готовят по выходным", None)
+    assert any(found.id == item.id for found in ranked)
+    await database.close()
+
+
+async def test_extracted_fact_is_indexed_and_reused_in_other_session(tmp_path: Path) -> None:
+    payload = {
+        "facts": [
+            {
+                "category": "semantic",
+                "content": "Артём обожает борщ по выходным",
+                "title": "Предпочтение",
+                "confidence": 0.9,
+                "importance": 0.9,
+                "entities": ["Артём"],
+                "status": "active",
+                "source_excerpt": "Я обожаю борщ по выходным",
+            }
+        ],
+        "summary": "Рассказал о еде",
+    }
+    settings = settings_for(tmp_path, memory_extraction_enabled=True)
+    embeddings = SynonymEmbeddings()
+    database = Database(settings.database_url)
+    await database.init()
+    session_one = await SessionRepository(database).create()
+    provider = FakeProvider(tokens=[json.dumps(payload)])
+    memory = MemoryService(database, settings, provider, embeddings=embeddings)
+    chat = ChatService(database, provider, settings, memory=memory)
+    request_id = uuid.uuid4()
+    async for _ in chat.generate(
+        request_id=request_id,
+        session_id=session_one.id,
+        content="Я обожаю борщ по выходным, это моё любимое домашнее блюдо",
+        model="fake-model:latest",
+    ):
+        pass
+    assert await memory.process_turn(request_id, "fake-model:latest") == {
+        "episode": True,
+        "facts": 1,
+    }
+
+    store = MemoryStore(database)
+    runner = JobRunner(
+        store, settings, {"embed_item": lambda p: memory.index_item(uuid.UUID(p["item_id"]))}
+    )
+    for job in await store.list_jobs(limit=100):
+        if job.kind == "embed_item":
+            claimed = await store.claim_jobs(10, lease_seconds=120)
+            for item in claimed:
+                await runner.process_job(item)
+
+    facts = await memory.list(kinds=["semantic"])
+    assert len(facts) == 1
+    assert (await store.get_embedding(facts[0].id, embeddings.model)) is not None
+    assert _norm_uuid(facts[0].id) in {
+        _norm_uuid(item_id) for item_id in await store.fts_item_ids()
+    }
+
+    session_two = await SessionRepository(database).create()
+    context = await memory.build_context(
+        query="какое домашнее блюдо любит Артём", session_id=session_two.id
+    )
+    assert any(item.id == facts[0].id for item in context.items)
+    assert "<memory_context>" in context.prompt_block
     await database.close()

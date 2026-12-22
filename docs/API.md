@@ -358,8 +358,10 @@ Frontend в dev-режиме обращается к тому же префик�
 - `DELETE /api/v1/memory/all` — полное удаление памяти пользователя.
 
 `GET /api/v1/memory/search` теперь гибридный: FTS5 + embeddings + RRF, при недоступности
-embeddings работает только FTS5. Элементы результата содержат `id`, `kind`, `title`,
-`content`, `importance`, `confidence`, `sources`, `score`, `details`.
+embeddings работает только FTS5. Кандидаты — все активные неистёкшие записи, включая факты
+из предыдущих сессий; параметр `session_id` сохраняется для совместимости, но не сужает
+выборку. Элементы результата содержат `id`, `kind`, `title`, `content`, `importance`,
+`confidence`, `sources`, `score`, `details`.
 
 ## WebSocket-события памяти
 
