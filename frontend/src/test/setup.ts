@@ -2,6 +2,14 @@ import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, vi } from 'vitest'
 
+import type { SetupAnswers } from '../components/setup/types'
+import {
+  createMockSetupState,
+  setupPreviewResponse,
+  setupStatusResponse,
+  type MockSetupState,
+} from './setupMocks'
+
 // jsdom может не предоставлять randomUUID — он нужен для request_id
 if (!globalThis.crypto?.randomUUID) {
   let counter = 0
@@ -34,6 +42,11 @@ interface Session {
 }
 
 let sessions: Session[] = []
+let setupState: MockSetupState = createMockSetupState()
+let voiceProfiles = [
+  { id: 'standard', name: 'Стандартный голос' },
+  { id: 'custom-01', name: 'Мой голос' },
+]
 
 let memoryItem = {
   id: 'memory-1',
@@ -111,6 +124,11 @@ afterEach(() => cleanup())
 
 beforeEach(() => {
   sessions = []
+  setupState = createMockSetupState()
+  voiceProfiles = [
+    { id: 'standard', name: 'Стандартный голос' },
+    { id: 'custom-01', name: 'Мой голос' },
+  ]
   memoryItem = {
     id: 'memory-1',
     kind: 'semantic',
@@ -166,23 +184,22 @@ beforeEach(() => {
           updated_at: new Date().toISOString(),
         })
       }
-      if (url.includes('/voice/preview')) {
-        return new Response(new Blob(['wav'], { type: 'audio/wav' }), { status: 200 })
-      }
-      if (url.includes('/voice/design/preview')) {
-        return new Response(new Blob(['designed-wav'], { type: 'audio/wav' }), { status: 200 })
+      if (url.includes('/voice/preview') || url.includes('/voice/design/preview')) {
+        // jsdom-совместимый Blob: Node Response.blob() даёт Blob другой реализации,
+        // который не принимается jsdom FormData.append.
+        return {
+          ok: true,
+          status: 200,
+          blob: async () => new Blob(['wav'], { type: 'audio/wav' }),
+        } as unknown as Response
       }
       if (url.endsWith('/voice/profiles') && method === 'POST') {
-        return response({ id: 'custom-created', name: 'Новый голос', description: 'Мягкий голос.' }, 201)
+        const created = { id: 'custom-created', name: 'Новый голос' }
+        voiceProfiles = [...voiceProfiles, created]
+        return response({ ...created, description: 'Мягкий голос.' }, 201)
       }
       if (url.includes('/voice/profiles')) {
-        return response({
-          profiles: [
-            { id: 'standard', name: 'Стандартный голос' },
-            { id: 'custom-01', name: 'Мой голос' },
-          ],
-          default_profile: 'standard',
-        })
+        return response({ profiles: voiceProfiles, default_profile: 'standard' })
       }
       if (url.includes('/voice/status')) {
         return response({
@@ -203,6 +220,46 @@ beforeEach(() => {
       if (url.includes('/models')) {
         return response([{ name: 'fake:latest', size: 1000, modified_at: null }])
       }
+      if (url.includes('/setup/draft') && method === 'PATCH') {
+        const body = JSON.parse((init?.body as string) ?? '{}') as {
+          answers: SetupAnswers
+          step: number
+        }
+        setupState.draft = body.answers
+        setupState.draft_step = body.step
+        if (setupState.status === 'not_started' || setupState.status === 'skipped') {
+          setupState.status = 'in_progress'
+        }
+        return response(setupStatusResponse(setupState))
+      }
+      if (url.includes('/setup/draft') && method === 'DELETE') {
+        setupState.draft = null
+        setupState.draft_step = 0
+        return response(setupStatusResponse(setupState))
+      }
+      if (url.includes('/setup/skip')) {
+        setupState.status = 'skipped'
+        return response(setupStatusResponse(setupState))
+      }
+      if (url.includes('/setup/preview')) {
+        const body = JSON.parse((init?.body as string) ?? '{}') as { answers: SetupAnswers }
+        return response(setupPreviewResponse(body.answers))
+      }
+      if (url.endsWith('/setup') && method === 'POST') {
+        const body = JSON.parse((init?.body as string) ?? '{}') as { answers: SetupAnswers }
+        setupState.status = 'completed'
+        setupState.applied = body.answers
+        setupState.draft = null
+        return response({
+          status: 'completed',
+          schema_version: 1,
+          applied_at: new Date().toISOString(),
+          config_version: 2,
+          idempotent: false,
+          preview: setupPreviewResponse(body.answers),
+        })
+      }
+      if (url.endsWith('/setup')) return response(setupStatusResponse(setupState))
       if (url.includes('/memory')) return memoryResponse(url, method, response, init)
       if (url.endsWith('/sessions') && method === 'POST') {
         const session: Session = {

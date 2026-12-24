@@ -46,6 +46,14 @@ initial seeding (существующие строки не перезаписы
 `on_updated=persona_service.sync_from_profile`: правка профиля через `PUT /api/v1/profile`
  увеличивает `config_version` и публикует `persona.state.updated`.
 
+`SetupService` (`companion/setup/`, см. [SETUP_WIZARD.md](SETUP_WIZARD.md)) применяет ответы
+первичного опроса в одной транзакции через `PersonaRepository.apply_setup`: меняет только
+`baseline` черт, `role`/дополненные `boundaries` Identity и параметры аффекта/инициативы,
+а также пишет `personalization:*` наблюдения с источником `setup_wizard:v1` и аудит
+`entity="setup"` в `persona_history`. `learned_adjustment`, `initial_baseline`, `locked`,
+ценности, принципы и текущее аффективное состояние не затрагиваются. Wizard не создаёт
+`personality_feedback` и не меняет черты из предпочтений формата ответа.
+
 ## 2. Поток данных в ходе
 
 ```text
@@ -191,6 +199,8 @@ LLM**; `observe_turn` обёрнут в `try/except` и не блокирует 
   Personalization**: предпочтения пользователя к формату ответа («подробнее», «короче»,
   «не задавай столько вопросов», «эмодзи»). Они влияют только на манеру и формат
   взаимодействия и **никогда не превращаются в изменение черт характера**;
+  те же наблюдения с источником `setup_wizard:v1` пишет Setup Wizard из ответов
+  вопроса №3 (дополнительно сохраняя читаемые предпочтения в `profile.preferences`);
 - `personality_feedback` — **Airi Personality Feedback**: только явная обратная связь о
   поведении Airi целыми фразами («будь добрее», «будь игривее», «мне нравится твоя
   прямота», «проявляй больше любознательности», «будь инициативнее»), confidence 0.8.

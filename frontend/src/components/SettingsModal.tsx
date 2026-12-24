@@ -6,6 +6,7 @@ import { Icon } from './Icon'
 import type { VoiceInputController } from '../voice/hooks/useVoiceInput'
 import type { VoiceProfileOption } from '../voice/types'
 import { useChatStore } from '../stores/useChatStore'
+import { useSetupStore } from '../stores/useSetupStore'
 import { PersonaSettings } from './PersonaSettings'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -29,6 +30,8 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
   const setVoiceSettings = useChatStore((state) => state.setVoiceSettings)
   const responseMode = useChatStore((state) => state.responseMode)
   const setResponseMode = useChatStore((state) => state.setResponseMode)
+  const setupStatus = useSetupStore((state) => state.status)
+  const openSetupWizard = useSetupStore((state) => state.openWizard)
 
   const [tab, setTab] = useState<'main' | 'persona'>('main')
   const [name, setName] = useState('')
@@ -222,6 +225,36 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
 
         {tab === 'main' ? (
         <div className="mt-4 space-y-3">
+          <Section title="Знакомство с Airi">
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              Короткий опрос поможет объяснить Airi, какой компаньон тебе нужен, и получить
+              согласованную конфигурацию без ручной настройки параметров.
+            </p>
+            {setupStatus ? (
+              <p className="text-[10px] text-slate-500">
+                Статус:{' '}
+                {setupStatus.status === 'completed'
+                  ? 'настроено'
+                  : setupStatus.status === 'skipped'
+                    ? 'пропущено'
+                    : setupStatus.status === 'in_progress'
+                      ? 'есть черновик'
+                      : 'не начиналось'}
+                {setupStatus.has_draft ? ' · сохранён черновик' : ''}
+              </p>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false)
+                void openSetupWizard('rerun')
+              }}
+              className="rounded-lg bg-indigo-500 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-400"
+            >
+              Настроить Airi заново
+            </button>
+          </Section>
+
           <Section title="Профиль Айри">
             <label className="block text-xs text-slate-400">
               Имя

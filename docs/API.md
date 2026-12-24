@@ -363,6 +363,27 @@ embeddings работает только FTS5. Кандидаты — все а�
 выборку. Элементы результата содержат `id`, `kind`, `title`, `content`, `importance`,
 `confidence`, `sources`, `score`, `details`.
 
+## Настройка Airi: /api/v1/setup
+
+Airi Setup Wizard: статус первоначальной настройки, черновик, предпросмотр и атомарное
+применение ответов. Тела запросов проходят строгую Pydantic-валидацию (`schema_version=1`,
+`extra="forbid"`, проверка всех идентификаторов по каталогу); неверные значения → 422.
+Схема опроса и таблица преобразований — [SETUP_WIZARD.md](SETUP_WIZARD.md).
+
+| Метод и путь | Назначение |
+|---|---|
+| `GET /api/v1/setup` | `status` (`not_started`/`in_progress`/`completed`/`skipped`), `has_draft`, `draft_step`, `draft`, `applied`, `applied_at`, `catalog` (варианты вопросов и Capability Registry), `suggested_answers` |
+| `PATCH /api/v1/setup/draft` | Сохранить черновик `{"answers": {...}, "step": 0..9}`, не применяя его к личности |
+| `DELETE /api/v1/setup/draft` | Удалить черновик |
+| `POST /api/v1/setup/skip` | Отложить знакомство (`status="skipped"`), черновик и рабочие настройки сохраняются |
+| `POST /api/v1/setup/preview` | Предварительный образ Airi без записи в БД: `intro`, `sections`, `changes`, `capabilities`, `limitations`, `warnings` |
+| `POST /api/v1/setup` | Атомарно применить ответы в одной транзакции SQLite; ответ `{status, schema_version, applied_at, config_version, idempotent, preview}` |
+
+Повторный запрос с тем же набором ответов возвращает `idempotent: true` без изменений
+`config_version`. Применение пишет аудит `persona_history` (`entity="setup"`), не трогает
+`learned_adjustment`, историю адаптации, Core Memory и голосовые настройки, а также
+публикует `persona.state.updated` и `persona.initiative.updated`.
+
 ## Личность: /api/v1/persona
 
 Управление Persona Engine. Все тела запросов проверяются Pydantic. Ошибки используют общие

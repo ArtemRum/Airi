@@ -26,6 +26,12 @@ import type {
   MemoryUpdatePayload,
 } from '../memory/types'
 import type {
+  SetupAnswers,
+  SetupApplyResult,
+  SetupPreview,
+  SetupStatus,
+} from '../components/setup/types'
+import type {
   AdaptationConfig,
   AffectConfig,
   AffectState,
@@ -247,5 +253,24 @@ export const api = {
     request<AdaptationConfig>('/persona/adaptation/config', {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+
+  setupStatus: () => request<SetupStatus>('/setup'),
+  saveSetupDraft: (answers: SetupAnswers, step: number) =>
+    request<SetupStatus>('/setup/draft', {
+      method: 'PATCH',
+      body: JSON.stringify({ answers, step }),
+    }),
+  clearSetupDraft: () => request<SetupStatus>('/setup/draft', { method: 'DELETE' }),
+  skipSetup: () => request<SetupStatus>('/setup/skip', { method: 'POST' }),
+  previewSetup: (answers: SetupAnswers) =>
+    request<SetupPreview>('/setup/preview', {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
+    }),
+  applySetup: (answers: SetupAnswers) =>
+    request<SetupApplyResult>('/setup', {
+      method: 'POST',
+      body: JSON.stringify({ answers }),
     }),
 }

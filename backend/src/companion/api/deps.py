@@ -12,6 +12,7 @@ from companion.persona.events import PersonaEventBus
 from companion.persona.service import PersonaService
 from companion.services.chat import ChatService
 from companion.services.profile import ProfileService
+from companion.setup.service import SetupService
 from companion.voice.manager import VoiceManager
 
 
@@ -82,3 +83,7 @@ def get_ws_persona_service(websocket: WebSocket) -> PersonaService:
 
 def get_ws_persona_bus(websocket: WebSocket) -> PersonaEventBus:
     return websocket.app.state.persona_event_bus
+
+
+def get_setup_service(request: Request) -> SetupService:
+    return request.app.state.setup_service

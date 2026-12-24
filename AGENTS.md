@@ -48,6 +48,14 @@
   из ChatService через `build_initiative_hint` и добавляет необязательные `<initiative_hint>`;
   инициатива ограничена cooldown/лимитом, внешних действий не выполняет. Подробности —
   [PERSONA_ENGINE.md](docs/PERSONA_ENGINE.md).
+- Airi Setup Wizard — отдельный модуль `companion/setup/` (каталог вопросов, Capability
+  Registry, детерминированное `mapping.py`, таблица `setup_state` миграции `0005`),
+  пользовательский интерфейс для настройки Persona Engine и пожеланий, а не параллельная
+  система личности. `POST /api/v1/setup` применяет ответы одной транзакцией в Profile и
+  Persona Engine, не затрагивая `learned_adjustment`, историю, память и голос; настройки
+  памяти и желаемые возможности сохраняются как предпочтения. Реестр статусов
+  (`available`/`in_development`/`unsupported`) не превращает желания в разрешения.
+  Подробности — [SETUP_WIZARD.md](docs/SETUP_WIZARD.md).
 - Эмоции и манера приходят от LLM в невидимых тегах `[expression:...]`, `[emotion:...]`,
   `[delivery:...]`; в видимый текст они не попадают и имеют приоритет над значениями
   `TurnExpression` из `PersonaSnapshot`. Для Qwen3-TTS Base эмоция/delivery
@@ -82,21 +90,25 @@ Airi/
 │   │   ├── persona/             # protocol.py, models.py, policies.py, repository.py, service.py,
 │   │   │                        # identity.py, traits.py, affect.py, expression.py, context.py,
 │   │   │                        # adaptation.py, initiative.py, events.py
+│   │   ├── setup/               # catalog.py, capabilities.py, schemas.py, mapping.py,
+│   │   │                        # models.py, repository.py, service.py
 │   │   ├── schemas/             # chat.py, events.py, profile.py, memory.py, persona.py
 │   │   ├── services/            # chat.py, profile.py
 │   │   └── voice/               # config.py, manager.py, filler_preloader.py, providers/, services/, speech/, audio/
 │   ├── migrations/              # env.py, versions/0001_baseline.py, 0002_memory_engine.py,
-│   │                            # 0003_memory_system.py, 0004_persona_engine.py
+│   │                            # 0003_memory_system.py, 0004_persona_engine.py,
+│   │                            # 0005_setup_wizard.py
 │   ├── alembic.ini
 │   └── tests/
 ├── frontend/
 │   ├── src/{api,components,stores,types,test}/
+│   ├── src/components/setup/    # AiriSetupWizard, SetupWelcome, SetupStep, SetupResult, steps/*
 │   ├── src/persona/             # types.ts
 │   ├── src/voice/{audio,components,hooks,types}/
 │   ├── vite.config.ts           # прокси /api -> backend, включая WS
 │   └── package.json
 ├── tts-runtime/{qwen_ggml_service.py,create_voice_profile.py,generate_fillers.py,bench_qwen_performance.py,libqwen-abi5-vulkan.so}
-├── docs/{ARCHITECTURE,ROADMAP,API,MEMORY_SYSTEM,PERSONA_ENGINE,VOICE_ENGINE,QWEN_TTS,SPEECH_BEHAVIOR}.md
+├── docs/{ARCHITECTURE,ROADMAP,API,MEMORY_SYSTEM,PERSONA_ENGINE,SETUP_WIZARD,VOICE_ENGINE,QWEN_TTS,SPEECH_BEHAVIOR}.md
 ├── docs/Airi-Architecture-v2.md # проектное предложение, не реализовано
 ├── scripts/{dev.sh,integration_check.py,voice_integration_check.py,voice_real_check.py}
 └── Makefile
@@ -116,6 +128,12 @@ Airi/
   пользователя (кроме ограниченного `auto_small` с жёстким лимитом), User Personalization
   не меняет черты характера (`personalization:*` отделены от `personality_feedback`). Ошибки
   Persona Engine и Initiative Policy не ломают чат.
+- Setup Wizard применяет ответы одной транзакцией в `setup/service.py` через репозитории
+  Profile/Persona/Setup; SQL к `setup_state` только в `setup/repository.py`, к `persona_*` —
+  только в `persona/repository.py`. Опрос меняет только `baseline` черт и не трогает
+  `learned_adjustment`, историю, память и голос. Реестр возможностей
+  (`setup/capabilities.py`) разделяет `available`, `in_development` и `unsupported`:
+  желание пользователя не активирует функцию и не выдаёт системных разрешений.
 - Pydantic-схемы validate входящие и исходящие сообщения; `request_id` сквозной для событий.
 - Ограничение длины сообщения: 4000 символов (`MAX_MESSAGE_LENGTH`).
 - Ответ генерируется с `stream: true`; сохраняются все сообщения, включая failed.

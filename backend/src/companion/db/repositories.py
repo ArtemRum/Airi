@@ -3,6 +3,7 @@
 import uuid
 
 from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from companion.db.models import DEFAULT_TITLE, Message, Profile, Session, utcnow
 from companion.db.session import Database
@@ -148,12 +149,19 @@ class ProfileRepository:
 
     async def save(self, values: dict[str, object]) -> Profile:
         async with self._db.session() as session:
-            obj = await session.get(Profile, 1)
-            if obj is None:
-                obj = Profile(id=1)
-                session.add(obj)
-            for key, value in values.items():
-                setattr(obj, key, value)
-            obj.updated_at = utcnow()
-            await session.flush()
+            obj = await self.save_in_session(session, values)
             return obj
+
+    async def save_in_session(
+        self, session: AsyncSession, values: dict[str, object]
+    ) -> Profile:
+        """Запись профиля в рамках внешней транзакции (например, Setup Wizard)."""
+        obj = await session.get(Profile, 1)
+        if obj is None:
+            obj = Profile(id=1)
+            session.add(obj)
+        for key, value in values.items():
+            setattr(obj, key, value)
+        obj.updated_at = utcnow()
+        await session.flush()
+        return obj

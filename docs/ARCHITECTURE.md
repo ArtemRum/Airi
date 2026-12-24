@@ -38,6 +38,7 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 3. Создаётся `OllamaProvider`; он же закрывает `httpx.AsyncClient` при остановке приложения.
 4. Создаются `PersonaEventBus` и `PersonaService` (вызывается `initialize()` с идемпотентным
    initial seeding), затем `ProfileService` с `on_updated=persona_service.sync_from_profile`,
+   `SetupService` (сервис первичной настройки с общей шиной `persona_bus`),
    `MemoryService` и `ChatService`, который связывает репозитории, профиль, память,
    Persona Engine и провайдера. При `MEMORY_ENABLED=false` в чат не
    передаётся ни контекст памяти, ни автоматический захват эпизодов; REST-управление
@@ -136,7 +137,8 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 Схема и миграции: `Database.init()` применяет Alembic (`backend/alembic.ini`,
 `backend/migrations/`) вместо `create_all`. Миграция `0001_baseline` создаёт три таблицы
 выше; `0002_memory_engine` и `0003_memory_system` добавляют таблицы памяти;
-`0004_persona_engine` — 9 таблиц Persona Engine. Для уже существующей БД без
+`0004_persona_engine` — 9 таблиц Persona Engine; `0005_setup_wizard` — статус,
+версия схемы, черновик и применённые ответы Setup Wizard. Для уже существующей БД без
 `alembic_version` выполняется `stamp 0001_baseline` — данные не удаляются и не
 пересоздаются. Перед изменением схемы делается резервная копия файла БД вручную.
 `compare_type=True` и `render_as_batch=True` включены для SQLite.
@@ -413,6 +415,30 @@ audit log, экспорт/импорт и WebSocket-события. Индекс
 Остаются запланированными: автоматическая ночная консолидация по реальному расписанию,
 продвинутая дедупликация с LLM-сравнением, импорт через preview/confirm в UI, разделение
 пользователей и полноценный ResourceCoordinator.
+
+## Airi Setup Wizard
+
+Отдельный модуль `companion/setup/` (`catalog.py`, `capabilities.py`, `schemas.py`,
+`mapping.py`, `models.py`, `repository.py`, `service.py`) поверх существующих
+`ProfileRepository` и `PersonaRepository`, REST — `api/setup_routes.py`,
+миграция `0005_setup_wizard` (таблица `setup_state`).
+
+- Реестр возможностей `capabilities.py` — единственный источник статусов
+  (`available` / `in_development` / `unsupported`) и условий доступности. Выбор
+  пользователя сохраняется как `desired_capabilities`, а не как активация функции;
+  разрешений на внешние действия опрос не выдаёт.
+- `SetupService.apply` выполняет все изменения в **одной транзакции SQLite**:
+  `profile.persona`/`preferences`, `persona_identity` (`role` и добавленные
+  пользователем ограничения), `persona_traits.baseline`, параметры аффекта и
+  инициативы, `personalization:*` наблюдения, аудит `persona_history` и `setup_state`.
+  `learned_adjustment`, `locked`, история адаптации, Core Memory и голос не затрагиваются.
+- Черновик сохраняется на backend (`PATCH /setup/draft`) и резервно в localStorage;
+  до подтверждения он не влияет на личность. При пропуске (`POST /setup/skip`)
+  обычный чат и существующий мастер профиля/голоса продолжают работать.
+- Frontend: `components/setup/*` + `stores/useSetupStore.ts`; варианты ответов и
+  статусы возможностей загружаются из `GET /api/v1/setup`. Первый запуск открывает
+  знакомство перед существующим `Onboarding`; повторный проход доступен из
+  «Настройки → Знакомство с Airi». Подробности — [SETUP_WIZARD.md](SETUP_WIZARD.md).
 
 ## Принятые решения и отступления
 

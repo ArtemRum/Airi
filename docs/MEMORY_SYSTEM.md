@@ -162,6 +162,12 @@ lease с восстановлением после перезапуска, де�
 индексации при временной ошибке Ollama), `MEMORY_SEARCH_*`, `MEMORY_JOB_*`, `MEMORY_CONSOLIDATION_*`,
 `MEMORY_PROSPECTIVE_CHECK_INTERVAL`. Используется существующий `OLLAMA_BASE_URL`.
 
+Airi Setup Wizard (вопрос №6) сохраняет выбранные категории памяти и режим автозахвата
+как пользовательское предпочтение в `setup_state.applied_json.memory_preferences`,
+не меняя параметры рантайма: `MEMORY_*` по-прежнему задаются через Settings/.env,
+а Core Memory сохраняет политику подтверждения предложений. Неподдерживаемые режимы
+явно помечаются в предпросмотре как ограничения (см. [SETUP_WIZARD.md](SETUP_WIZARD.md)).
+
 ## 10. Диагностика и ограничения
 
 `GET /api/v1/memory/diagnostics` возвращает:

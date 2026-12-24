@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from companion.db.models import utcnow
 from companion.db.session import Database
@@ -362,3 +363,118 @@ class PersonaRepository:
                 )
             )
             return exists is not None
+
+    async def apply_setup(
+        self,
+        session: AsyncSession,
+        *,
+        identity_values: dict[str, Any],
+        trait_baselines: dict[str, float],
+        settings_values: dict[str, Any],
+        observations: list[dict[str, Any]],
+        reason: str,
+    ) -> int:
+        """Атомарно применяет базовую конфигурацию Setup Wizard в одной транзакции.
+
+        Обновляет только role/boundaries Identity, baseline черт и параметры
+        аффекта/инициативы. `learned_adjustment`, `initial_baseline`, `locked`,
+        две текущие оси аффекта, ценности и принципы не затрагиваются.
+        """
+        identity = await session.get(PersonaIdentity, 1)
+        settings = await session.get(PersonaSettings, 1)
+        assert identity is not None and settings is not None, "Persona не инициализирована"
+
+        before: dict[str, Any] = {
+            "identity": {
+                "role": identity.role,
+                "boundaries": list(identity.boundaries_json or []),
+            },
+            "trait_baselines": {
+                row.trait: float(row.baseline)
+                for row in (await session.scalars(select(PersonaTrait))).all()
+            },
+            "affect_config": {
+                "decay_rate": float(settings.affect_decay_rate),
+                "transition_limit": float(settings.affect_transition_limit),
+            },
+            "initiative": {
+                "level": settings.initiative_level,
+                "cooldown_seconds": settings.initiative_cooldown_seconds,
+                "max_per_hour": settings.initiative_max_per_hour,
+                "paused": bool(settings.initiative_paused),
+                "categories": dict(settings.initiative_categories_json or {}),
+            },
+        }
+
+        for key in ("role", "boundaries_json"):
+            if key in identity_values:
+                setattr(identity, key, identity_values[key])
+        identity.updated_at = utcnow()
+
+        for trait, baseline in trait_baselines.items():
+            row = await session.get(PersonaTrait, trait)
+            if row is not None:
+                row.baseline = baseline
+                row.updated_at = utcnow()
+
+        for key, value in settings_values.items():
+            setattr(settings, key, value)
+        settings.config_version += 1
+        settings.updated_at = utcnow()
+
+        existing_signatures = set(
+            (
+                await session.scalars(
+                    select(PersonaObservation.signature).where(
+                        PersonaObservation.source == "setup_wizard:v1"
+                    )
+                )
+            ).all()
+        )
+        for obs in observations:
+            if obs["signature"] in existing_signatures:
+                continue
+            session.add(
+                PersonaObservation(
+                    signature=obs["signature"],
+                    kind=obs["kind"],
+                    source=obs["source"],
+                    payload_json=obs["payload"],
+                    confidence=obs["confidence"],
+                )
+            )
+            existing_signatures.add(obs["signature"])
+
+        session.add(
+            PersonaHistory(
+                entity="setup",
+                action="applied",
+                source="setup_wizard",
+                reason=reason,
+                before_json=before,
+                after_json={
+                    "identity": {
+                        "role": identity.role,
+                        "boundaries": list(identity.boundaries_json or []),
+                    },
+                    "trait_baselines": trait_baselines,
+                    "settings": settings_values,
+                    "config_version": settings.config_version,
+                },
+            )
+        )
+        await session.flush()
+        total = await session.scalar(select(func.count(PersonaHistory.id)))
+        if total and total > HISTORY_LIMIT:
+            old_ids = (
+                await session.scalars(
+                    select(PersonaHistory.id)
+                    .order_by(PersonaHistory.created_at)
+                    .limit(total - HISTORY_LIMIT)
+                )
+            ).all()
+            for row_id in old_ids:
+                old = await session.get(PersonaHistory, row_id)
+                if old is not None:
+                    await session.delete(old)
+        return int(settings.config_version)

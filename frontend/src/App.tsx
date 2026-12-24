@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
+import { AiriSetupWizard } from './components/setup/AiriSetupWizard'
 import { Composer } from './components/Composer'
 import { Icon } from './components/Icon'
 import { MemoryBrowser } from './components/MemoryBrowser'
@@ -10,6 +11,7 @@ import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { useChatStore } from './stores/useChatStore'
 import { useMemoryStore } from './stores/useMemoryStore'
+import { useSetupStore } from './stores/useSetupStore'
 import { useVoiceInput } from './voice/hooks/useVoiceInput'
 
 export default function App() {
@@ -18,14 +20,38 @@ export default function App() {
   const setSettingsOpen = useChatStore((state) => state.setSettingsOpen)
   const setMemoryOpen = useMemoryStore((state) => state.setOpen)
   const initialize = useChatStore((state) => state.initialize)
+  const profile = useChatStore((state) => state.profile)
   const ollama = useChatStore((state) => state.ollama)
   const error = useChatStore((state) => state.error)
   const clearError = useChatStore((state) => state.clearError)
   const refreshOllama = useChatStore((state) => state.refreshOllama)
 
+  const setupStatus = useSetupStore((state) => state.status)
+  const setupOpen = useSetupStore((state) => state.open)
+  const invitationDismissed = useSetupStore((state) => state.invitationDismissed)
+  const setupLoad = useSetupStore((state) => state.load)
+  const setupOpenWizard = useSetupStore((state) => state.openWizard)
+  const dismissInvitation = useSetupStore((state) => state.dismissInvitation)
+  const autoOpened = useRef(false)
+
   useEffect(() => {
     void initialize()
-  }, [initialize])
+    void setupLoad()
+  }, [initialize, setupLoad])
+
+  useEffect(() => {
+    if (autoOpened.current) return
+    if (!profile || profile.onboarding_completed || !setupStatus) return
+    if (setupStatus.status === 'completed') return
+    autoOpened.current = true
+    void setupOpenWizard('first_run')
+  }, [profile, setupStatus, setupOpenWizard])
+
+  const showInvitation =
+    Boolean(profile?.onboarding_completed) &&
+    !invitationDismissed &&
+    !setupOpen &&
+    (setupStatus?.status === 'skipped' || setupStatus?.status === 'in_progress')
 
   return (
     <div className="flex h-full w-full overflow-hidden bg-[#0b0d12] text-slate-200">
@@ -45,6 +71,33 @@ export default function App() {
           onMemory={() => setMemoryOpen(true)}
         />
 
+        {showInvitation && (
+          <div
+            role="status"
+            className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-indigo-400/15 bg-indigo-400/[0.06] px-4 py-2.5 text-xs text-indigo-100/90 md:px-8"
+          >
+            <span className="flex-1 leading-relaxed">
+              Незавершённое знакомство с Airi: можно настроить характер, манеру общения и
+              пожелания в любой момент. Обычный чат уже работает.
+            </span>
+            <button
+              type="button"
+              onClick={() => void setupOpenWizard('rerun')}
+              className="rounded-lg border border-indigo-400/25 px-3 py-1.5 font-medium text-indigo-100 hover:bg-indigo-400/10"
+            >
+              Продолжить знакомство
+            </button>
+            <button
+              type="button"
+              onClick={dismissInvitation}
+              aria-label="Скрыть приглашение"
+              className="rounded-lg p-1 text-indigo-200/70 hover:bg-indigo-400/10"
+            >
+              <Icon name="close" className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {ollama === 'unavailable' && (
           <div
             role="status"
@@ -61,7 +114,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => void refreshOllama()}
-              className="rounded-lg border border-amber-400/25 px-3 py-1.5 font-medium text-amber-100 transition hover:bg-amber-400/10"
+              className="rounded-lg border border-amber-400/25 px-3 py-1.5 font-medium text-amber-100 hover:bg-amber-400/10"
             >
               Проверить снова
             </button>
@@ -91,7 +144,8 @@ export default function App() {
 
       <SettingsModal input={input} />
       <MemoryBrowser />
-      <Onboarding />
+      {!setupOpen && <Onboarding />}
+      <AiriSetupWizard />
     </div>
   )
 }
