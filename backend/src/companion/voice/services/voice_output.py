@@ -113,6 +113,15 @@ class VoiceOperation:
             "volume": config.tts_volume,
             "voice_description": "",
         }
+        self._persona_snapshot: object | None = None
+
+    async def set_persona(self, snapshot: object) -> None:
+        """Привязывает снимок Personality к этому голосовому ходу."""
+        self._persona_snapshot = snapshot
+
+    @property
+    def persona_snapshot(self) -> object | None:
+        return self._persona_snapshot
 
     @property
     def spoken_text(self) -> str:

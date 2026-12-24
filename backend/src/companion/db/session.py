@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 from companion.db.migrations import init_database
 from companion.memory import models as _memory_models  # noqa: F401  (регистрация таблиц)
+from companion.persona import models as _persona_models  # noqa: F401  (регистрация таблиц)
 
 
 class Database:

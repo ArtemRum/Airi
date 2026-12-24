@@ -363,6 +363,68 @@ embeddings работает только FTS5. Кандидаты — все а�
 выборку. Элементы результата содержат `id`, `kind`, `title`, `content`, `importance`,
 `confidence`, `sources`, `score`, `details`.
 
+## Личность: /api/v1/persona
+
+Управление Persona Engine. Все тела запросов проверяются Pydantic. Ошибки используют общие
+коды `MEMORY_NOT_FOUND` (404) и `MEMORY_INVALID` (400). Подробности модели —
+[PERSONA_ENGINE.md](PERSONA_ENGINE.md).
+
+| Метод и путь | Назначение |
+|---|---|
+| `GET /api/v1/persona` | Полная конфигурация: `identity`, `traits`, `affect` (`current` + `config`), `initiative`, `adaptation`, `proposals`, `history`, `snapshot`, `config_version`, `identity_warnings`, `context_limits`, `profile` |
+| `GET /api/v1/persona/snapshot` | Текущий `PersonaSnapshot` |
+| `PATCH /api/v1/persona/identity` | Редактирование Identity (`name`, `self_description`, `role`, `values`, `principles`, `boundaries`, `quirks`, `self_concept`); `name`/`self_description` пишутся в `profile` |
+| `GET /api/v1/persona/traits` | 8 черт с `baseline`, `initial_baseline`, `learned_adjustment`, `effective_value`, `locked`, `label`, `description` |
+| `PATCH /api/v1/persona/traits/{trait}` | Изменение `baseline` (0..1) и/или `locked` |
+| `POST /api/v1/persona/traits/{trait}/reset` | Сброс `learned_adjustment` в 0 |
+| `POST /api/v1/persona/traits/{trait}/restore-baseline` | Возврат `baseline` к `initial_baseline` и сброс `learned_adjustment` |
+| `GET /api/v1/persona/state` | `{"current": {5 осей, updated_at}, "config": {enabled, decay_rate, transition_limit, min_delta, baseline}}` |
+| `POST /api/v1/persona/state/reset` | Ручной сброс состояния к `baseline` |
+| `PATCH /api/v1/persona/affect/config` | `enabled`, `decay_rate` (0.01..5), `transition_limit` (0..1), `min_delta` (0..0.2), `baseline` (5 осей) |
+| `GET /api/v1/persona/initiative` | Настройки инициативности |
+| `PATCH /api/v1/persona/initiative` | `level` (`low`/`balanced`/`high`/`off`), `cooldown_seconds`, `max_per_hour`, `paused`, `categories` (`conversational`, `contextual`, `memory`, `task`) |
+| `GET /api/v1/persona/adaptation` | Настройки адаптации |
+| `PATCH /api/v1/persona/adaptation/config` | `enabled`, `mode` (`manual`/`auto_small`), `max_change_per_period` (0.01..0.5), `period_days` (1..90) |
+| `GET /api/v1/persona/proposals` | Предложения адаптации (последние 100) |
+| `POST /api/v1/persona/proposals/{id}/accept` | Принять предложение и применить изменение черты |
+| `POST /api/v1/persona/proposals/{id}/reject` | Отклонить предложение |
+| `GET /api/v1/persona/history` | История изменений (последние 100) |
+| `POST /api/v1/persona/reset-adjustments` | Сброс всех `learned_adjustment`, ответ `{"reset_count": N}` |
+
+Поля `identity_warnings` (список предупреждений о сокращении/пропуске Identity в контексте
+LLM) и `context_limits` (`identity_budget_chars`, `identity_item_chars`, `identity_text_chars`)
+используются UI для предупреждения пользователя и не являются ошибками запроса.
+
+Контекст чата (`ChatService.generate`) дополнительно содержит system-сообщение
+`<initiative_hint>`, если Initiative Policy разрешила инициативу для текущего хода; при
+выключенной/приостановленной инициативе, отключённой категории или cooldown/лимите блок
+не добавляется. Отдельного REST-эндпоинта для hint нет.
+
+Пример `PATCH /api/v1/persona/traits/warmth`:
+
+```json
+{"baseline": 0.85, "locked": true}
+```
+
+Пример `PATCH /api/v1/persona/identity`:
+
+```json
+{"name": "Айра", "role": "Локальный наставник", "values": ["честность", "забота"]}
+```
+
+## WebSocket-события Persona Engine
+
+События публикуются в те же подключённые `/api/v1/ws` в формате `{"type": ..., "payload": ...}`:
+
+| Тип | Когда |
+|---|---|
+| `persona.state.updated` | Изменение аффекта, Identity, синхронизация из профиля, настройки аффекта/адаптации, сброс состояния |
+| `persona.traits.updated` | Правка черты, сброс adjustment/baseline, принятие предложения |
+| `persona.proposal.created` | Новое предложение адаптации |
+| `persona.proposal.resolved` | Принятие или отклонение предложения |
+| `persona.initiative.updated` | Изменение настроек инициативы или разрешённое предложение |
+| `persona.identity.updated` | Зарезервирован в списке типов; правка Identity публикует `persona.state.updated` |
+
 ## WebSocket-события памяти
 
 Backend публикует события в подключённые WebSocket-соединения:

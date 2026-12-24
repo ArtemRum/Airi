@@ -1,5 +1,23 @@
 # ROADMAP Airi
 
+## Persona Engine — реализовано (2026-12-22)
+
+Реализован модуль `companion/persona/`: устойчивая Identity (единый источник — `profile`,
+все поля передаются в контекст LLM с предупреждениями об ограничениях), 8 черт характера с
+двухкомпонентной моделью `baseline` + `learned_adjustment` и поведенческой семантикой в
+контексте, персистентное гибридное Affective State с decay по реальному времени без таймеров
+и классификатором с фразами/пунктуацией/отрицаниями, единый `TurnExpression` на ход с учётом
+содержания реплики (передаётся в Speech Behavior и `TaggedSentenceBuffer`), детерминированный
+Adaptation Engine с разделением User Personalization и Personality Feedback, предложениями и
+подтверждением пользователя, политика инициативы с cooldown, категориями и runtime-подключением
+в `ChatService` через `<initiative_hint>`, REST `/api/v1/persona*`, WebSocket-события
+`persona.*` и вкладка «Личность» в Settings с предпросмотром по черновику. Подробности —
+[PERSONA_ENGINE.md](PERSONA_ENGINE.md).
+
+Не реализовано: Avatar Controller, Activity Engine, самостоятельные инициативные сообщения
+без входа пользователя (нужен планировщик), LLM-анализ адаптации, влияние emotion/delivery
+на тембр Qwen3-TTS Base.
+
 ## Memory System — реализовано (2026-12-16)
 
 Замкнут полный цикл: извлечение фактов через LLM со строгой JSON-валидацией, единый

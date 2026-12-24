@@ -6,6 +6,7 @@ import { Icon } from './Icon'
 import type { VoiceInputController } from '../voice/hooks/useVoiceInput'
 import type { VoiceProfileOption } from '../voice/types'
 import { useChatStore } from '../stores/useChatStore'
+import { PersonaSettings } from './PersonaSettings'
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -29,6 +30,7 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
   const responseMode = useChatStore((state) => state.responseMode)
   const setResponseMode = useChatStore((state) => state.setResponseMode)
 
+  const [tab, setTab] = useState<'main' | 'persona'>('main')
   const [name, setName] = useState('')
   const [persona, setPersona] = useState('')
   const [preferences, setPreferences] = useState('')
@@ -193,8 +195,34 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
           </button>
         </div>
 
+        <nav aria-label="Вкладки настроек" className="mt-3 flex gap-1 border-b border-white/[0.06] pb-2">
+          <button
+            type="button"
+            onClick={() => setTab('main')}
+            aria-pressed={tab === 'main'}
+            className={`rounded-lg px-3 py-1 text-[11px] ${
+              tab === 'main' ? 'bg-indigo-500/20 text-indigo-100' : 'text-slate-400 hover:bg-white/5'
+            }`}
+          >
+            Основное
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('persona')}
+            aria-pressed={tab === 'persona'}
+            className={`rounded-lg px-3 py-1 text-[11px] ${
+              tab === 'persona'
+                ? 'bg-indigo-500/20 text-indigo-100'
+                : 'text-slate-400 hover:bg-white/5'
+            }`}
+          >
+            Личность
+          </button>
+        </nav>
+
+        {tab === 'main' ? (
         <div className="mt-4 space-y-3">
-          <Section title="Личность">
+          <Section title="Профиль Айри">
             <label className="block text-xs text-slate-400">
               Имя
               <input
@@ -454,7 +482,11 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
             </p>
           </Section>
         </div>
+        ) : (
+          <PersonaSettings />
+        )}
 
+        {tab === 'main' ? (
         <div className="mt-5 flex justify-end gap-2">
           <button
             type="button"
@@ -472,6 +504,7 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
             {busy ? 'Сохраняем…' : 'Сохранить'}
           </button>
         </div>
+        ) : null}
       </div>
     </div>
   )

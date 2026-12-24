@@ -12,12 +12,17 @@ from companion.api.deps import (
     get_ws_chat_service,
     get_ws_memory_bus,
     get_ws_memory_service,
+    get_ws_persona_bus,
+    get_ws_persona_service,
     get_ws_profile_service,
     get_ws_voice_manager,
 )
 from companion.db.repositories import MessageRepository
 from companion.memory.events import MemoryEventBus
 from companion.memory.protocol import MemoryEngine
+from companion.persona.events import PersonaEventBus
+from companion.persona.protocol import TurnContext, TurnObservation
+from companion.persona.service import PersonaService
 from companion.schemas.chat import ChatSendRequest
 from companion.schemas.events import (
     ChatCompleted,
@@ -82,6 +87,7 @@ class ActiveOperation:
         manager: VoiceManager,
         profiles: ProfileService,
         memory: MemoryEngine | None = None,
+        persona: PersonaService | None = None,
     ) -> None:
         self.request = request
         self.request_id = request.request_id
@@ -91,10 +97,9 @@ class ActiveOperation:
         self._manager = manager
         self._profiles = profiles
         self._memory = memory
+        self._persona = persona
         voice_profile_id = (
-            request.voice_settings.profile_id
-            if request.voice_settings is not None
-            else "standard"
+            request.voice_settings.profile_id if request.voice_settings is not None else "standard"
         )
         self._voice_profile_id = voice_profile_id
         self._behavior = SpeechBehavior(
@@ -180,9 +185,7 @@ class ActiveOperation:
                 "speed": self._manager.config.tts_speed,
                 "volume": self._manager.config.tts_volume,
                 "voice_description": profile.voice_description,
-                "voice_profile_id": (
-                    self._voice_profile_id
-                ),
+                "voice_profile_id": (self._voice_profile_id),
             }
             if self.request.voice_settings is not None:
                 voice_settings.update(
@@ -250,6 +253,33 @@ class ActiveOperation:
                             logger.warning(
                                 "Не удалось передать голосовой ход в память", exc_info=True
                             )
+                    if self._persona is not None:
+                        snapshot = getattr(self._voice, "persona_snapshot", None)
+                        if snapshot is not None:
+                            try:
+                                await self._persona.finalize_turn(
+                                    TurnContext(
+                                        session_id=self.request.session_id,
+                                        user_message=self.request.content,
+                                        assistant_text=spoken,
+                                        response_mode="voice",
+                                    ),
+                                    snapshot,
+                                )
+                                await self._persona.observe_turn(
+                                    TurnObservation(
+                                        turn_id=self.request_id,
+                                        session_id=self.request.session_id,
+                                        user_message=self.request.content,
+                                        assistant_text=spoken,
+                                        response_mode="voice",
+                                    )
+                                )
+                            except Exception:
+                                logger.warning(
+                                    "Не удалось завершить голосовой ход Persona Engine",
+                                    exc_info=True,
+                                )
                     await self._writer.event(
                         VoicePlaybackFinished(
                             request_id=self.request_id,
@@ -346,17 +376,20 @@ async def chat_websocket(
     profiles: ProfileService = Depends(get_ws_profile_service),
     memory: MemoryEngine = Depends(get_ws_memory_service),
     bus: MemoryEventBus = Depends(get_ws_memory_bus),
+    persona: PersonaService = Depends(get_ws_persona_service),
+    persona_bus: PersonaEventBus = Depends(get_ws_persona_bus),
 ) -> None:
     await websocket.accept()
     writer = EventWriter(websocket)
 
-    async def forward_memory_events() -> None:
-        async with bus.subscribe() as queue:
+    async def forward_events(bus_instance: MemoryEventBus | PersonaEventBus) -> None:
+        async with bus_instance.subscribe() as queue:
             while True:
                 event = await queue.get()
                 await writer.event(event)
 
-    memory_forwarder = asyncio.create_task(forward_memory_events())
+    memory_forwarder = asyncio.create_task(forward_events(bus))
+    persona_forwarder = asyncio.create_task(forward_events(persona_bus))
     messages = MessageRepository(websocket.app.state.database)
     incoming: asyncio.Queue[tuple[str, str | None] | None] = asyncio.Queue()
     disconnected = asyncio.Event()
@@ -417,6 +450,7 @@ async def chat_websocket(
                     manager=manager,
                     profiles=profiles,
                     memory=memory,
+                    persona=persona,
                 )
                 active.start()
             elif isinstance(request, ChatInterruptRequest):
@@ -466,4 +500,5 @@ async def chat_websocket(
             await active.cancel()
         receiver.cancel()
         memory_forwarder.cancel()
-        await asyncio.gather(receiver, memory_forwarder, return_exceptions=True)
+        persona_forwarder.cancel()
+        await asyncio.gather(receiver, memory_forwarder, persona_forwarder, return_exceptions=True)

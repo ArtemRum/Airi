@@ -11,6 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from companion.api.memory_routes import router as memory_router
+from companion.api.persona_routes import router as persona_router
 from companion.api.profile_routes import router as profile_router
 from companion.api.routes import router as api_router
 from companion.api.voice_routes import router as voice_router
@@ -25,6 +26,8 @@ from companion.memory.events import MemoryEventBus
 from companion.memory.jobs import JobRunner
 from companion.memory.service import MemoryService
 from companion.memory.store import MemoryStore
+from companion.persona.events import PersonaEventBus
+from companion.persona.service import PersonaService
 from companion.services.chat import ChatFlowError, ChatService, SessionNotFoundError
 from companion.services.profile import ProfileService
 from companion.voice.errors import VoiceError
@@ -49,7 +52,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         think=settings.ollama_think,
     )
     app.state.provider = provider
-    profile_service = ProfileService(database, settings)
+
+    persona_bus = PersonaEventBus()
+    app.state.persona_event_bus = persona_bus
+    persona_service = PersonaService(database, settings, bus=persona_bus)
+    await persona_service.initialize()
+    app.state.persona_service = persona_service
+
+    profile_service = ProfileService(
+        database, settings, on_updated=persona_service.sync_from_profile
+    )
     app.state.profile_service = profile_service
 
     bus = MemoryEventBus()
@@ -87,6 +99,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings,
         profile_service,
         memory=memory_service if settings.memory_enabled else None,
+        persona=persona_service,
     )
 
     job_runner = JobRunner(
@@ -154,6 +167,7 @@ def create_app(
     app.include_router(api_router)
     app.include_router(profile_router)
     app.include_router(memory_router)
+    app.include_router(persona_router)
     app.include_router(voice_router)
     app.include_router(ws_router)
 

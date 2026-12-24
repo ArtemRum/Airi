@@ -11,6 +11,13 @@ from companion.db.repositories import MessageRepository, SessionRepository
 from companion.db.session import Database
 from companion.llm.protocol import InvalidRequestError, LLMError, LLMProvider
 from companion.memory.protocol import MemoryEngine
+from companion.persona.protocol import (
+    ConversationContext,
+    PersonaEngine,
+    PersonaSnapshot,
+    TurnContext,
+    TurnObservation,
+)
 from companion.schemas.events import (
     ChatCompleted,
     ChatCompletedPayload,
@@ -80,6 +87,7 @@ class ChatService:
         settings: Settings,
         profiles: ProfileService | None = None,
         memory: MemoryEngine | None = None,
+        persona: PersonaEngine | None = None,
     ) -> None:
         self._sessions = SessionRepository(db)
         self._messages = MessageRepository(db)
@@ -87,6 +95,7 @@ class ChatService:
         self._settings = settings
         self._profiles = profiles
         self._memory = memory
+        self._persona = persona
         self._locks: dict[uuid.UUID, asyncio.Lock] = {}
 
     async def generate(
@@ -124,6 +133,23 @@ class ChatService:
             history = await self._messages.recent_for_context(
                 session_id, self._settings.history_limit
             )
+            # PersonaSnapshot формируется один раз на логический ход.
+            # Ошибка Persona Engine не должна ломать обычное общение.
+            snapshot: PersonaSnapshot | None = None
+            if self._persona is not None:
+                try:
+                    snapshot = await self._persona.prepare_turn(
+                        ConversationContext(
+                            session_id=session_id,
+                            user_message=content,
+                            history=[{"role": m.role, "content": m.content} for m in history],
+                            response_mode=response_mode,
+                        )
+                    )
+                    if voice is not None and hasattr(voice, "set_persona"):
+                        await voice.set_persona(snapshot)
+                except Exception:
+                    logger.warning("Persona Engine недоступен, отвечаем без снимка", exc_info=True)
             system_prompt = (
                 await self._profiles.system_prompt()
                 if self._profiles is not None
@@ -135,19 +161,52 @@ class ChatService:
                 enabled=self._settings.voice_natural_disfluencies_enabled,
             )
             context: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+            if snapshot is not None:
+                try:
+                    block = await self._persona.render_context(snapshot)
+                    if block:
+                        context.append({"role": "system", "content": block})
+                except Exception:
+                    logger.warning("Не удалось добавить контекст личности", exc_info=True)
             # Память дополняет историю, а не заменяет её. Ошибка извлечения
             # не должна ломать обычное общение: продолжаем без блока памяти.
+            memory_items: list[dict[str, object]] = []
             if self._memory is not None:
                 try:
                     recalled = await self._memory.build_context(
                         query=content, session_id=session_id
                     )
                     if recalled.prompt_block:
-                        context.append(
-                            {"role": "system", "content": recalled.prompt_block}
-                        )
+                        context.append({"role": "system", "content": recalled.prompt_block})
+                    memory_items = [
+                        {
+                            "id": str(item.id),
+                            "kind": item.kind,
+                            "title": item.title or "",
+                            "content": item.content,
+                            "importance": item.importance,
+                            "score": item.score,
+                        }
+                        for item in recalled.items
+                    ]
                 except Exception:
                     logger.warning("Не удалось извлечь память, отвечаем без неё", exc_info=True)
+            # Initiative Policy: оценивается в реальном цикле общения после памяти.
+            # Ошибка Persona Engine не должна ломать обычный ответ.
+            if self._persona is not None and snapshot is not None:
+                try:
+                    builder = getattr(self._persona, "build_initiative_hint", None)
+                    if builder is not None:
+                        hint_block = await builder(
+                            snapshot=snapshot,
+                            session_id=session_id,
+                            user_message=content,
+                            memory_items=memory_items,
+                        )
+                        if hint_block:
+                            context.append({"role": "system", "content": hint_block})
+                except Exception:
+                    logger.warning("Не удалось оценить инициативу Persona Engine", exc_info=True)
             context.extend(
                 {"role": message.role, "content": message.content}
                 for message in history
@@ -159,7 +218,11 @@ class ChatService:
             )
 
             chunks: list[str] = []
-            buffer = TaggedSentenceBuffer()
+            expression = snapshot.expression_context if snapshot is not None else {}
+            buffer = TaggedSentenceBuffer(
+                default_emotion=expression.get("emotion", "neutral"),
+                default_delivery=expression.get("delivery") or None,
+            )
             finished = False
 
             def persisted_text() -> str:
@@ -220,6 +283,10 @@ class ChatService:
                             logger.warning(
                                 "Не удалось поставить ход в очередь памяти", exc_info=True
                             )
+                    if snapshot is not None:
+                        await self._finish_persona_turn(
+                            request_id, session_id, content, full_content, snapshot, "text"
+                        )
                 finished = True
                 yield ChatCompleted(
                     request_id=request_id,
@@ -241,3 +308,37 @@ class ChatService:
                     await asyncio.shield(
                         self._messages.fail(assistant_message.id, persisted_text())
                     )
+
+    async def _finish_persona_turn(
+        self,
+        request_id: uuid.UUID,
+        session_id: uuid.UUID,
+        user_content: str,
+        assistant_content: str,
+        snapshot: PersonaSnapshot,
+        response_mode: str,
+    ) -> None:
+        """Финализация и наблюдение: сбой Persona Engine не ломает ответ."""
+        if self._persona is None:
+            return
+        try:
+            await self._persona.finalize_turn(
+                TurnContext(
+                    session_id=session_id,
+                    user_message=user_content,
+                    assistant_text=assistant_content,
+                    response_mode=response_mode,
+                ),
+                snapshot,
+            )
+            await self._persona.observe_turn(
+                TurnObservation(
+                    turn_id=request_id,
+                    session_id=session_id,
+                    user_message=user_content,
+                    assistant_text=assistant_content,
+                    response_mode=response_mode,
+                )
+            )
+        except Exception:
+            logger.warning("Не удалось завершить ход Persona Engine", exc_info=True)

@@ -25,6 +25,19 @@ import type {
   MemorySuggestion,
   MemoryUpdatePayload,
 } from '../memory/types'
+import type {
+  AdaptationConfig,
+  AffectConfig,
+  AffectState,
+  InitiativeConfig,
+  PersonaConfig,
+  PersonaHistoryEntry,
+  PersonaIdentity,
+  PersonaProposal,
+  PersonaSnapshot,
+  TraitName,
+  TraitState,
+} from '../persona/types'
 
 const BASE_URL = '/api/v1'
 
@@ -181,4 +194,58 @@ export const api = {
   memoryExport: () => request<Record<string, unknown>>('/memory/export'),
   memoryImport: (data: Record<string, unknown>) =>
     request<MemoryImportResult>('/memory/import', { method: 'POST', body: JSON.stringify(data) }),
+
+  persona: () => request<PersonaConfig>('/persona'),
+  patchPersonaIdentity: (payload: Partial<PersonaIdentity>) =>
+    request<PersonaIdentity>('/persona/identity', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  personaTraits: () => request<TraitState[]>('/persona/traits'),
+  patchPersonaTrait: (
+    trait: TraitName,
+    payload: Partial<Pick<TraitState, 'baseline' | 'locked'>>,
+  ) =>
+    request<TraitState>(`/persona/traits/${encodeURIComponent(trait)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  resetPersonaTrait: (trait: TraitName) =>
+    request<TraitState>(`/persona/traits/${encodeURIComponent(trait)}/reset`, { method: 'POST' }),
+  restorePersonaTraitBaseline: (trait: TraitName) =>
+    request<TraitState>(`/persona/traits/${encodeURIComponent(trait)}/restore-baseline`, {
+      method: 'POST',
+    }),
+  personaState: () => request<{ current: AffectState; config: AffectConfig }>('/persona/state'),
+  resetPersonaState: () => request<AffectState>('/persona/state/reset', { method: 'POST' }),
+  patchPersonaAffectConfig: (payload: Partial<AffectConfig>) =>
+    request<AffectConfig>('/persona/affect/config', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  personaInitiative: () => request<InitiativeConfig>('/persona/initiative'),
+  patchPersonaInitiative: (payload: Partial<InitiativeConfig>) =>
+    request<InitiativeConfig>('/persona/initiative', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  personaProposals: () => request<PersonaProposal[]>('/persona/proposals'),
+  acceptPersonaProposal: (id: string) =>
+    request<PersonaProposal>(`/persona/proposals/${encodeURIComponent(id)}/accept`, {
+      method: 'POST',
+    }),
+  rejectPersonaProposal: (id: string) =>
+    request<PersonaProposal>(`/persona/proposals/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+    }),
+  personaHistory: () => request<PersonaHistoryEntry[]>('/persona/history'),
+  resetPersonaAdjustments: () =>
+    request<{ reset_count: number }>('/persona/reset-adjustments', { method: 'POST' }),
+  personaSnapshot: () => request<PersonaSnapshot>('/persona/snapshot'),
+  // Эндпоинта для адаптации в исходном контракте нет; backend реализует /persona/adaptation/config.
+  patchPersonaAdaptation: (payload: Partial<AdaptationConfig>) =>
+    request<AdaptationConfig>('/persona/adaptation/config', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 }

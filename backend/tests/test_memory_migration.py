@@ -27,6 +27,15 @@ REQUIRED_TABLES = {
     "memory_consolidation_runs",
     "background_jobs",
     "memory_fts",
+    "persona_identity",
+    "persona_settings",
+    "persona_traits",
+    "persona_affective_state",
+    "persona_state_events",
+    "persona_observations",
+    "persona_proposals",
+    "persona_history",
+    "persona_initiative_events",
     "alembic_version",
 }
 
@@ -49,7 +58,7 @@ async def test_fresh_database_gets_all_tables(tmp_path: Path) -> None:
     database = Database(f"sqlite+aiosqlite:///{path}")
     await database.init()
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0003_memory_system"
+    assert version(path) == "0004_persona_engine"
     await database.close()
 
 
@@ -69,7 +78,7 @@ async def test_legacy_database_is_stamped_without_data_loss(tmp_path: Path) -> N
     upgraded = Database(url)
     await upgraded.init()
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0003_memory_system"
+    assert version(path) == "0004_persona_engine"
     assert await SessionRepository(upgraded).get(session_id) is not None
     await upgraded.close()
 
@@ -94,13 +103,22 @@ async def test_downgrade_and_upgrade_keep_application_tables(tmp_path: Path) -> 
         "memory_consolidation_runs",
         "memory_fts",
         "background_jobs",
+        "persona_identity",
+        "persona_settings",
+        "persona_traits",
+        "persona_affective_state",
+        "persona_state_events",
+        "persona_observations",
+        "persona_proposals",
+        "persona_history",
+        "persona_initiative_events",
     } & remaining
     assert "memory_items" in remaining  # таблицы этапа I сохраняются
     assert version(path) == "0002_memory_engine"
 
     command.upgrade(_config(url), "head")
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0003_memory_system"
+    assert version(path) == "0004_persona_engine"
 
 
 def test_unsupported_dialect_is_rejected() -> None:

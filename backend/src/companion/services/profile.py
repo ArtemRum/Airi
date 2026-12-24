@@ -1,5 +1,7 @@
 """Профиль Airi: хранение личности и построение системного промпта."""
 
+from collections.abc import Awaitable, Callable
+
 from companion.core.config import Settings
 from companion.db.models import utcnow
 from companion.db.repositories import ProfileRepository
@@ -27,9 +29,16 @@ DEFAULT_VOICE_DESCRIPTION = (
 
 
 class ProfileService:
-    def __init__(self, db: Database, settings: Settings) -> None:
+    def __init__(
+        self,
+        db: Database,
+        settings: Settings,
+        *,
+        on_updated: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self._repository = ProfileRepository(db)
         self._settings = settings
+        self._on_updated = on_updated
 
     async def get(self) -> ProfileRead:
         obj = await self._repository.get()
@@ -47,6 +56,8 @@ class ProfileService:
 
     async def update(self, payload: ProfileUpdate) -> ProfileRead:
         obj = await self._repository.save(payload.model_dump())
+        if self._on_updated is not None:
+            await self._on_updated()
         return ProfileRead.model_validate(obj)
 
     async def system_prompt(self) -> str:

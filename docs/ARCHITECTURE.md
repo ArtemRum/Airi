@@ -34,10 +34,12 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 Точка входа — `companion.main:app` (создаётся фабрикой `create_app`). В `lifespan`:
 
 1. Создаётся `Database` из `DATABASE_URL` (каталог БД создаётся через `pathlib`).
-2. Выполняется `Base.metadata.create_all` — таблицы появляются при первом запуске.
+2. Выполняются Alembic-миграции (`Database.init()`) — таблицы появляются при первом запуске.
 3. Создаётся `OllamaProvider`; он же закрывает `httpx.AsyncClient` при остановке приложения.
-4. Создаются `ProfileService`, `MemoryService` и `ChatService`, который связывает
-   репозитории, профиль, память и провайдера. При `MEMORY_ENABLED=false` в чат не
+4. Создаются `PersonaEventBus` и `PersonaService` (вызывается `initialize()` с идемпотентным
+   initial seeding), затем `ProfileService` с `on_updated=persona_service.sync_from_profile`,
+   `MemoryService` и `ChatService`, который связывает репозитории, профиль, память,
+   Persona Engine и провайдера. При `MEMORY_ENABLED=false` в чат не
    передаётся ни контекст памяти, ни автоматический захват эпизодов; REST-управление
    памятью остаётся доступным.
 5. Создаётся `VoiceManager` (STT/TTS/библиотеки fillers) и запускается `IdleFillerPreloader`.
@@ -88,18 +90,27 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
    если это первое сообщение, делает его заголовком разговора.
 4. Загружает последние `HISTORY_LIMIT` сообщений (по умолчанию 30) в хронологическом
    порядке и строит контекст: `[{"role": "system", ...}, ...история]`. Сообщения со статусом
-   `failed` в контекст не идут. Между системной инструкцией и историей вставляется отдельный
+   `failed` в контекст не идут. Один раз на ход вызывается `PersonaEngine.prepare_turn`:
+   `PersonaSnapshot` добавляется в system context через `render_context` компактным блоком
+   `<persona_context>` (вся Identity в пределах бюджета, все 8 черт с поведенческой
+   семантикой, состояние и выражение хода с учётом содержания реплики) и задаёт значения по
+   умолчанию для `TaggedSentenceBuffer`
+   (`default_emotion`, `default_delivery`); при голосовом ответе снимок передаётся в
+   `VoiceOperation.set_persona()`. Между системной инструкцией и историей вставляется отдельный
    system-блок памяти, если `MemoryEngine.build_context` нашёл релевантные записи.
-   Ошибка извлечения логируется и не прерывает генерацию.
+   После блока памяти `PersonaEngine.build_initiative_hint` оценивает Initiative Policy
+   (cooldown, лимит, категории, дубликаты) и при разрешении добавляет необязательный
+   `<initiative_hint>` отдельным system-сообщением. Ошибки Persona Engine, инициативы и
+   извлечения памяти логируются и не прерывают генерацию.
 5. Создаёт сообщение ассистента со статусом `pending` и отдаёт событие `chat.started`.
 6. Потоково отдаёт `chat.delta` для каждого токена.
 7. В текстовом режиме по завершении сохраняет полный текст и статус `completed`, отдаёт
    `chat.completed`. В голосовом режиме текст сохраняется через `VoiceOperation` только
    после ACK произнесённых предложений (`spoken_text`).
-8. После успешного текстового хода `MemoryEngine.capture_turn` создаёт один эпизод с
-   источниками-сообщениями и фиксированной уверенностью. Короткие реплики и приветствия
-   пропускаются. Голосовой режим автозахват не выполняет, ошибка захвата не меняет
-   статус ответа.
+8. После успешного текстового хода `MemoryEngine.record_turn` фиксирует единое событие хода
+   для извлечения фактов в фоне, а `PersonaEngine.finalize_turn` / `observe_turn` обновляют
+   аффект и пишут наблюдения; ошибки этих вызовов не меняют статус ответа. Голосовой ход
+   финализируется в `ActiveOperation` после ACK всех сегментов по `spoken_text`.
 9. При ошибке/отмене сохраняет уже полученный фрагмент со статусом `failed` и
    пробрасывает исключение. Запись пользователя при этом остаётся.
 
@@ -108,11 +119,12 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 
 ### SQLite
 
-Три таблицы:
+Базовые таблицы:
 
 - `sessions`: `id` (UUID), `title`, `created_at`, `updated_at`.
 - `profile`: одна строка с `name`, `persona`, `preferences`, `voice_description`,
-  `onboarding_completed`, `created_at`, `updated_at`.
+  `onboarding_completed`, `created_at`, `updated_at`. Здесь же хранятся имя и самоописание Airi
+  для Persona Engine.
 - `messages`: `id` (UUID), `session_id` (FK → sessions.id, `ON DELETE CASCADE`),
   `role`, `content`, `status`, `model?`, `created_at`. `status` — `pending`, `completed`,
   `failed` или `interrupted`.
@@ -123,12 +135,14 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 
 Схема и миграции: `Database.init()` применяет Alembic (`backend/alembic.ini`,
 `backend/migrations/`) вместо `create_all`. Миграция `0001_baseline` создаёт три таблицы
-выше; `0002_memory_engine` добавляет таблицы памяти. Для уже существующей БД без
+выше; `0002_memory_engine` и `0003_memory_system` добавляют таблицы памяти;
+`0004_persona_engine` — 9 таблиц Persona Engine. Для уже существующей БД без
 `alembic_version` выполняется `stamp 0001_baseline` — данные не удаляются и не
 пересоздаются. Перед изменением схемы делается резервная копия файла БД вручную.
 `compare_type=True` и `render_as_batch=True` включены для SQLite.
 
-Репозитории (`db/repositories.py`) — единственное место работы с SQLAlchemy outside `db/`.
+Репозитории (`db/repositories.py`, `memory/repository.py`, `persona/repository.py`) —
+единственное место работы с SQLAlchemy outside `db/`.
 HTTP-обработчики и WebSocket не строят SQL-запросы.
 
 ### WebSocket

@@ -19,10 +19,16 @@ class TaggedSentenceBuffer:
     берутся из последнего разобранного тега для всего результата `feed()`.
     """
 
-    def __init__(self, max_chars: int = 300) -> None:
+    def __init__(
+        self,
+        max_chars: int = 300,
+        *,
+        default_emotion: Emotion = "neutral",
+        default_delivery: Delivery | None = None,
+    ) -> None:
         self._raw = ""
-        self._emotion: Emotion = "neutral"
-        self._delivery: Delivery | None = None
+        self._emotion: Emotion = default_emotion
+        self._delivery: Delivery | None = default_delivery
         self._sentences = SentenceBuffer(max_chars)
         self._tagged_chars: list[TaggedChar] = []
 
@@ -76,9 +82,7 @@ class TaggedSentenceBuffer:
         if not text:
             return
         output.append(text)
-        self._tagged_chars.extend(
-            (char, self._emotion, self._delivery) for char in text
-        )
+        self._tagged_chars.extend((char, self._emotion, self._delivery) for char in text)
 
     def _attach_metadata(self, segments: list[str]) -> list[TaggedSegment]:
         result: list[TaggedSegment] = []

@@ -1,6 +1,6 @@
 # AGENTS.md — постоянные инструкции для OpenCode
 
-Проект: **Airi**, локальный AI Companion. Реализованы голосовой интерфейс (Prototype 0.2.x) и полноценная Memory System. Аватар, навыки и планировщик ещё не реализованы.
+Проект: **Airi**, локальный AI Companion. Реализованы голосовой интерфейс (Prototype 0.2.x), полноценная Memory System и Persona Engine. Аватар, навыки и планировщик ещё не реализованы.
 
 ## Архитектура
 
@@ -34,8 +34,23 @@
   completed/failed` и `embed_jobs_*`); `jobs.completed` — все завершённые задачи, не очередь.
 - Поисковые кандидаты — все активные неистёкшие записи, включая предыдущие сессии:
   извлечённые факты должны использоваться в новых разговорах; архивные записи исключены.
+- Persona Engine — отдельный модуль `companion/persona/` за протоколом `PersonaEngine`
+  (`prepare_turn`, `render_context`, `finalize_turn`, `observe_turn`, `get_current_state`, `build_initiative_hint`) в
+  той же SQLite. Один `PersonaSnapshot` (frozen dataclass) на логический ход; компактный блок
+  `<persona_context>` добавляется в system context, история изменений и память в LLM не передаются.
+- Identity (имя/самоописание) хранится в `profile`, остальные поля — в `persona_identity`;
+  автоматическое изменение запрещено, правки пользователя аудируются в `persona_history`.
+  Черты: `baseline` + `learned_adjustment` с лимитом ±0.25; аффект сохраняется между
+  сессиями, decay считается только на `prepare_turn` по прошедшему времени, без таймеров.
+  Адаптация детерминированная (без LLM), User Personalization не меняет черты характера:
+  в контексте LLM все 8 черт с поведенческой семантикой, вся Identity (в пределах бюджета с
+  предупреждением), Turn Expression учитывает содержание реплики. Initiative Policy вызывается
+  из ChatService через `build_initiative_hint` и добавляет необязательные `<initiative_hint>`;
+  инициатива ограничена cooldown/лимитом, внешних действий не выполняет. Подробности —
+  [PERSONA_ENGINE.md](docs/PERSONA_ENGINE.md).
 - Эмоции и манера приходят от LLM в невидимых тегах `[expression:...]`, `[emotion:...]`,
-  `[delivery:...]`; в видимый текст они не попадают. Для Qwen3-TTS Base эмоция/delivery
+  `[delivery:...]`; в видимый текст они не попадают и имеют приоритет над значениями
+  `TurnExpression` из `PersonaSnapshot`. Для Qwen3-TTS Base эмоция/delivery
   остаются метаданными Speech Behavior и не меняют тембр через `instruct`.
 - В голосовом режиме `ChatService` добавляет к системному промпту инструкцию естественных
   разговорных заминок (`VOICE_NATURAL_DISFLUENCIES_ENABLED`).
@@ -44,9 +59,9 @@
   по одному на длинную паузу; лексические реплики-заглушки запрещены.
 - Основной TTS — Qwen3-TTS GGUF/Vulkan через отдельный HTTP-сервис; Piper остаётся
   альтернативным провайдером (`TTS_PROVIDER=piper`), а не автоматическим fallback.
-- Обмен событиями чата и аудио — WebSocket `/api/v1/ws`; REST используется для health,
-  моделей, разговоров, профиля Airi, `/voice/status`, `/voice/transcribe`, `/voice/preview`,
-  `/voice/design/preview`, `/voice/profiles` и `/voice/metrics`.
+- Обмен событиями чата, аудио и `persona.*` — WebSocket `/api/v1/ws`; REST используется для health,
+  моделей, разговоров, профиля Airi, `/persona*`, `/memory*`, `/voice/status`, `/voice/transcribe`,
+  `/voice/preview`, `/voice/design/preview`, `/voice/profiles` и `/voice/metrics`.
 - Источник истины для истории — SQLite. Backend не доверяет клиенту при сохранении сообщений.
 
 ## Структура каталогов
@@ -58,25 +73,30 @@ Airi/
 │   ├── src/companion/
 │   │   ├── main.py              # фабрика приложения и lifespan
 │   │   ├── core/config.py       # Pydantic Settings
-│   │   ├── api/                 # routes.py, voice_routes.py, profile_routes.py, memory_routes.py, websocket.py, deps.py
+│   │   ├── api/                 # routes.py, voice_routes.py, profile_routes.py, memory_routes.py, persona_routes.py, websocket.py, deps.py
 │   │   ├── db/                  # base.py, models.py, session.py, repositories.py, migrations.py
 │   │   ├── llm/                 # protocol.py, ollama.py
 │   │   ├── memory/              # protocol.py, models.py, repository.py, store.py, service.py,
 │   │   │                        # extraction.py, embeddings.py, retrieval.py, context.py,
 │   │   │                        # jobs.py, consolidation.py, events.py, dedup.py, errors.py
-│   │   ├── schemas/             # chat.py, events.py, profile.py, memory.py
+│   │   ├── persona/             # protocol.py, models.py, policies.py, repository.py, service.py,
+│   │   │                        # identity.py, traits.py, affect.py, expression.py, context.py,
+│   │   │                        # adaptation.py, initiative.py, events.py
+│   │   ├── schemas/             # chat.py, events.py, profile.py, memory.py, persona.py
 │   │   ├── services/            # chat.py, profile.py
 │   │   └── voice/               # config.py, manager.py, filler_preloader.py, providers/, services/, speech/, audio/
-│   ├── migrations/              # env.py, versions/0001_baseline.py, versions/0002_memory_engine.py
+│   ├── migrations/              # env.py, versions/0001_baseline.py, 0002_memory_engine.py,
+│   │                            # 0003_memory_system.py, 0004_persona_engine.py
 │   ├── alembic.ini
 │   └── tests/
 ├── frontend/
 │   ├── src/{api,components,stores,types,test}/
+│   ├── src/persona/             # types.ts
 │   ├── src/voice/{audio,components,hooks,types}/
 │   ├── vite.config.ts           # прокси /api -> backend, включая WS
 │   └── package.json
 ├── tts-runtime/{qwen_ggml_service.py,create_voice_profile.py,generate_fillers.py,bench_qwen_performance.py,libqwen-abi5-vulkan.so}
-├── docs/{ARCHITECTURE,ROADMAP,API,VOICE_ENGINE,QWEN_TTS,SPEECH_BEHAVIOR}.md
+├── docs/{ARCHITECTURE,ROADMAP,API,MEMORY_SYSTEM,PERSONA_ENGINE,VOICE_ENGINE,QWEN_TTS,SPEECH_BEHAVIOR}.md
 ├── docs/Airi-Architecture-v2.md # проектное предложение, не реализовано
 ├── scripts/{dev.sh,integration_check.py,voice_integration_check.py,voice_real_check.py}
 └── Makefile
@@ -89,7 +109,13 @@ Airi/
 - Backend использует Python 3.12+ и async I/O. Отдельный `qwen_ggml_service.py` — небольшой синхронный HTTP-мост на `ThreadingHTTPServer`; блокирующий native inference выполняется в выделенном runtime-процессе.
 - Никаких хардкодов адресов, промптов или путей к БД — только `Settings`.
 - HTTP-обработчики не трогают SQLAlchemy напрямую: только репозитории/сервисы.
-- `ChatService` зависит от `LLMProvider`, а не от `OllamaProvider`.
+- `ChatService` зависит от `LLMProvider`, а не от `OllamaProvider`, и от протокола
+  `PersonaEngine`, а не от `PersonaService`.
+- Persona Engine хранится в той же SQLite; SQL к `persona_*` только в `persona/repository.py`.
+  Идентичность Airi не меняется автоматически; предложение адаптации требует решения
+  пользователя (кроме ограниченного `auto_small` с жёстким лимитом), User Personalization
+  не меняет черты характера (`personalization:*` отделены от `personality_feedback`). Ошибки
+  Persona Engine и Initiative Policy не ломают чат.
 - Pydantic-схемы validate входящие и исходящие сообщения; `request_id` сквозной для событий.
 - Ограничение длины сообщения: 4000 символов (`MAX_MESSAGE_LENGTH`).
 - Ответ генерируется с `stream: true`; сохраняются все сообщения, включая failed.

@@ -7,6 +7,7 @@ from sqlalchemy import engine_from_config, pool
 
 from companion.db.base import Base
 from companion.memory import models as _memory_models  # noqa: F401  (регистрация таблиц)
+from companion.persona import models as _persona_models  # noqa: F401  (регистрация таблиц)
 
 config = context.config
 if config.config_file_name is not None:

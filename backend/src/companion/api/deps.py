@@ -8,6 +8,8 @@ from companion.llm.protocol import LLMProvider
 from companion.memory.events import MemoryEventBus
 from companion.memory.protocol import MemoryEngine
 from companion.memory.service import MemoryService
+from companion.persona.events import PersonaEventBus
+from companion.persona.service import PersonaService
 from companion.services.chat import ChatService
 from companion.services.profile import ProfileService
 from companion.voice.manager import VoiceManager
@@ -68,3 +70,15 @@ def get_memory_bus(request: Request) -> MemoryEventBus:
 
 def get_ws_memory_bus(websocket: WebSocket) -> MemoryEventBus:
     return websocket.app.state.memory_event_bus
+
+
+def get_persona_service(request: Request) -> PersonaService:
+    return request.app.state.persona_service
+
+
+def get_ws_persona_service(websocket: WebSocket) -> PersonaService:
+    return websocket.app.state.persona_service
+
+
+def get_ws_persona_bus(websocket: WebSocket) -> PersonaEventBus:
+    return websocket.app.state.persona_event_bus
