@@ -52,6 +52,9 @@ class ChatError(BaseModel):
 class VoiceSegmentStartedPayload(BaseModel):
     segment_id: str
     text: str
+    emotion: str = "neutral"
+    delivery: str = "normal"
+    filler: bool = False
 
 
 class VoiceSegmentStarted(BaseModel):
@@ -60,18 +63,24 @@ class VoiceSegmentStarted(BaseModel):
     payload: VoiceSegmentStartedPayload
 
 
-class VoiceAudioChunkPayload(BaseModel):
+class VoiceAudioSegmentPayload(BaseModel):
+    """Метаданные одного полного PCM-блока для целой речевой фразы."""
+
     segment_id: str
-    chunk_index: int
     sample_format: str
     sample_rate: int
     channels: int
+    byte_length: int
+    loop: bool = False
+    fade_in_ms: int = Field(default=0, ge=0, le=2000)
+    fade_out_ms: int = Field(default=0, ge=0, le=2000)
+    volume: float = Field(default=1.0, ge=0.0, le=1.0)
 
 
-class VoiceAudioChunkMeta(BaseModel):
-    type: Literal["voice.audio_chunk"] = "voice.audio_chunk"
+class VoiceAudioSegmentMeta(BaseModel):
+    type: Literal["voice.audio_segment"] = "voice.audio_segment"
     request_id: uuid.UUID
-    payload: VoiceAudioChunkPayload
+    payload: VoiceAudioSegmentPayload
 
 
 class VoiceSegmentEndPayload(BaseModel):
@@ -89,6 +98,7 @@ class VoicePlaybackFinishedPayload(BaseModel):
     message_id: uuid.UUID
     spoken_text: str
     status: Literal["completed"] = "completed"
+    failed_segments: int = 0
 
 
 class VoicePlaybackFinished(BaseModel):
@@ -141,7 +151,7 @@ ChatEvent = Annotated[
     | ChatCompleted
     | ChatError
     | VoiceSegmentStarted
-    | VoiceAudioChunkMeta
+    | VoiceAudioSegmentMeta
     | VoiceSegmentEnd
     | VoicePlaybackFinished
     | ChatInterrupted

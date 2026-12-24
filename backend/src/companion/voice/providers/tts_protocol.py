@@ -18,7 +18,7 @@ class TTSProvider(Protocol):
     async def synthesize(
         self,
         text: str,
-        settings: dict[str, float],
+        settings: dict[str, object],
     ) -> AsyncIterator[AudioChunk]: ...
 
     async def health_check(self) -> bool: ...

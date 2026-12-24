@@ -1,0 +1,95 @@
+cd ~/Проекты/Airi/tts-runtime
+
+time .venv-ggml-opt/bin/python -u - <<'PY'
+from pathlib import Path
+from time import perf_counter
+import resource
+import wave
+
+import numpy as np
+from qwentts_cpp_cpu import QwenTTS
+
+root = Path("../backend/data/models/voice/qwen3-tts-gguf")
+
+talker = next(root.rglob(
+    "qwen-talker-1.7b-voicedesign-Q4_K_M.gguf"
+))
+codec = next(root.rglob(
+    "qwen-tokenizer-12hz-Q4_K_M.gguf"
+))
+
+print("Talker:", talker)
+print("Codec:", codec)
+
+print("\nLoading optimized CPU runtime...")
+started = perf_counter()
+
+tts = QwenTTS(
+    talker_path=str(talker),
+    codec_path=str(codec),
+    cpu_threads=6,
+    cpu_codec_threads=0,
+    cpu_stream_frames=0,
+    cpu_affinity=0,
+    cpu_codec_affinity=0,
+)
+
+load_time = perf_counter() - started
+
+print("Model type: voice_design")
+print(f"Load time: {load_time:.2f}s")
+
+text = (
+    "Привет! Это тестовая озвучка Айри. "
+    "Проверяем качество русской речи и скорость синтеза на процессоре."
+)
+
+instruct = (
+    "A warm, calm female voice with a medium pitch, "
+    "natural conversational Russian pronunciation, "
+    "clear articulation and gentle intonation."
+)
+
+print("\nGenerating Russian speech...")
+started = perf_counter()
+
+audio, sample_rate = tts.synthesize(
+    text=text,
+    lang="Russian",
+    instruct=instruct,
+    seed=42,
+    max_new_tokens=256,
+)
+
+synthesis_time = perf_counter() - started
+
+audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+audio = np.nan_to_num(audio)
+
+pcm = (
+    np.clip(audio, -1.0, 1.0) * 32767
+).astype("<i2")
+
+output = Path("qwen3-tts-ggml-opt-test.wav")
+
+with wave.open(str(output), "wb") as wav:
+    wav.setnchannels(1)
+    wav.setsampwidth(2)
+    wav.setframerate(sample_rate)
+    wav.writeframes(pcm.tobytes())
+
+duration = len(audio) / sample_rate
+
+print("\n=== RESULTS ===")
+print(f"Load time: {load_time:.2f}s")
+print(f"Synthesis time: {synthesis_time:.2f}s")
+print(f"Audio duration: {duration:.2f}s")
+print(f"RTF: {synthesis_time / duration:.3f}")
+print(
+    "Peak RSS:",
+    f"{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MiB"
+)
+print(f"Output: {output.resolve()}")
+
+del tts
+PY

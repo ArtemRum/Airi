@@ -1,0 +1,5 @@
+# id|kind|mode|text
+# Qwen Base synthesizes short English vocal interjections using each profile's VoiceRef.
+# They are rendered as neutral technical sounds, not as expressive spoken lines.
+thinking_murmur_loop|thinking|loop|Hmmmm.
+hesitation_vocal_loop|hesitation|loop|Uuh.

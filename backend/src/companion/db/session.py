@@ -8,7 +8,10 @@ from sqlalchemy import event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from companion.db.base import Base
+from companion.db.migrations import init_database
+from companion.memory import models as _memory_models  # noqa: F401  (регистрация таблиц)
+from companion.persona import models as _persona_models  # noqa: F401  (регистрация таблиц)
+from companion.setup import models as _setup_models  # noqa: F401  (регистрация таблиц)
 
 
 class Database:
@@ -17,6 +20,7 @@ class Database:
         if parsed.get_backend_name() == "sqlite" and parsed.database not in (None, ":memory:"):
             Path(parsed.database).parent.mkdir(parents=True, exist_ok=True)
 
+        self._url = url
         self.engine = create_async_engine(url, echo=False)
         self.session_factory = async_sessionmaker(self.engine, expire_on_commit=False)
         self._enable_sqlite_foreign_keys()
@@ -29,9 +33,8 @@ class Database:
             cursor.close()
 
     async def init(self) -> None:
-        """Создаёт таблицы при первом запуске (MVP, без миграций)."""
-        async with self.engine.begin() as connection:
-            await connection.run_sync(Base.metadata.create_all)
+        """Применяет Alembic-миграции (включая legacy-baseline) к этой БД."""
+        await init_database(self._url)
 
     async def close(self) -> None:
         await self.engine.dispose()

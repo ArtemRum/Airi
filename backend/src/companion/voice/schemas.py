@@ -1,6 +1,6 @@
 """Схемы REST Voice Engine."""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from companion.voice.providers.stt_protocol import TranscriptionResult
 
@@ -18,6 +18,33 @@ class VoiceStatusResponse(BaseModel):
     tts: VoiceComponentStatus
     max_recording_seconds: int
     max_upload_mb: int
+
+
+class VoicePreviewRequest(BaseModel):
+    text: str = Field(default="Привет! Это Airi.", min_length=1, max_length=200)
+    speed: float | None = Field(default=None, ge=0.25, le=4.0)
+    volume: float | None = Field(default=None, ge=0.0, le=2.0)
+    profile_id: str = Field(default="standard", pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+
+class VoiceDesignPreviewRequest(BaseModel):
+    """Create a temporary VoiceDesign sample; it is not saved as a profile."""
+
+    text: str = Field(
+        default=(
+            "Привет! Меня зовут Айри. Я рада познакомиться. "
+            "Сегодня мы проверяем мой голос, чтобы он оставался узнаваемым."
+        ),
+        min_length=1,
+        max_length=500,
+    )
+    instruct: str = Field(min_length=3, max_length=2000)
+
+
+class VoiceProfileCreatedResponse(BaseModel):
+    id: str
+    name: str
+    description: str = ""
 
 
 class TranscriptionResponse(BaseModel):

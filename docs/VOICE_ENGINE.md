@@ -1,6 +1,6 @@
 # Voice Engine — установка и проверка
 
-Версия: Prototype 0.2. Голосовой интерфейс использует существующий `ChatService`:
+Версия: Prototype 0.2.x. Голосовой интерфейс использует существующий `ChatService`:
 STT превращает речь в обычное сообщение, LLM отвечает как обычно, TTS озвучивает готовые
 предложения. Отдельной истории для голоса нет.
 
@@ -50,7 +50,16 @@ WAV 16 kHz. Если браузер отдаёт другую частоту, в
 Альтернатива, если качества Small недостаточно: `sherpa-onnx-zipformer-ru-2024-09-18`
 (больше и точнее) или `faster-whisper`. Не подключайте второй движок без необходимости.
 
-## 3. TTS-модель (Piper)
+## 3. TTS: Qwen3-TTS (основной) и Piper (альтернатива)
+
+Основной провайдер по умолчанию — `TTS_PROVIDER=qwen3_tts`. Он не входит в Python-пакеты
+backend: нативный runtime `qwentts.cpp` с GGUF-моделями и Base-профилями запускается
+отдельным процессом в `tts-runtime/.venv-ggml-opt`. Настройка моделей, Vulkan-библиотеки,
+создание профилей голоса и команды запуска описаны в [QWEN_TTS.md](QWEN_TTS.md). Модели
+Qwen скачиваются вручную и не попадают в Git.
+
+Piper остаётся отдельным альтернативным провайдером (`TTS_PROVIDER=piper`), а не
+автоматическим fallback при ошибке Qwen.
 
 Runtime `piper-tts` — **GPL-3.0-or-later**. Голосовые модели лицензируются отдельно.
 
@@ -93,13 +102,20 @@ STT_PROVIDER=sherpa_onnx
 STT_MODEL_DIR=./data/models/voice/stt
 STT_LANGUAGE=ru
 STT_NUM_THREADS=2
-TTS_PROVIDER=piper
-TTS_MODEL_PATH=./data/models/voice/ru_RU-dmitri-medium.onnx
+TTS_PROVIDER=qwen3_tts
+QWEN_TTS_SERVICE_URL=http://127.0.0.1:8765
+QWEN_TTS_MODEL_DIR=./data/models/voice/qwen3-tts-gguf
+QWEN_TTS_LANGUAGE=Russian
 TTS_SPEED=1.0
 TTS_VOLUME=1.0
 VOICE_MAX_RECORDING_SECONDS=60
 VOICE_MAX_UPLOAD_MB=10
 ```
+
+Для Piper вместо блока Qwen задаются `TTS_PROVIDER=piper` и
+`TTS_MODEL_PATH=./data/models/voice/ru_RU-dmitri-medium.onnx`. Speech Behavior (`SPEECH_*`),
+естественные заминки (`VOICE_NATURAL_DISFLUENCIES_ENABLED`) и фоновая подготовка вставок
+(`SPEECH_FILLER_PREGEN_*`) описаны в [SPEECH_BEHAVIOR.md](SPEECH_BEHAVIOR.md).
 
 Пути относительны каталога `backend`. После изменения `.env` backend нужно перезапустить.
 Модели и `.env` не добавляйте в Git.
@@ -145,46 +161,33 @@ cd backend
 uv run python ../scripts/voice_real_check.py
 ```
 
-В текущем окружении модели уже установлены в `backend/data/models/voice/`:
-`stt/` (small Zipformer RU) и `ru_RU-dmitri-medium.onnx{,.json}`. Файл `backend/.env`
-с путями создан локально и не попадает в Git.
+В текущем окружении модели лежат в `backend/data/models/voice/`: `stt/` (small Zipformer RU),
+GGUF-модели Qwen3-TTS в `qwen3-tts-gguf/` и профили в `profiles/`. Файл `backend/.env`
+создан локально и не попадает в Git.
 
-## 7. Измеренные задержки (текущее окружение, CPU)
+## 7. Диагностика задержек
 
-Скрипт `voice_integration_check.py` с моделью `qwen3.5:4b` (`OLLAMA_THINK=false`):
+Жёстких нормативов по времени нет: задержка зависит от CPU/GPU, модели Ollama, длины фразы
+и выбранного TTS-профиля. Вместо фиксированных таблиц смотрите реальные метрики запущенного
+backend:
 
-| Метрика | Значение |
-|---|---|
-| Первый текстовый токен (`chat.delta`) | 6.68 s |
-| Первое предложение (`voice.segment.started`) | 6.95 s |
-| Первый аудиофрагмент | 6.96 s |
-| Окончание генерации LLM (`chat.completed`) | 8.76 s |
-| Завершение воспроизведения после ACK | 8.78 s |
-| Аудиофрагментов | 6 |
-| Сегментов | 3 |
+```bash
+curl -fsS http://127.0.0.1:8000/api/v1/voice/metrics | python -m json.tool
+```
 
-Первое аудио пришло на 1.8 с раньше окончания генерации — потоковый синтез работает.
-Значения зависят от компьютера; жёстких нормативов нет.
-
-После установки реальных моделей `voice_real_check.py` показал:
-
-| Метрика | Значение |
-|---|---|
-| STT короткой фразы из `test_wavs/1.wav` | 171 ms |
-| Первый аудиофрагмент реального Piper | 0.15 s после запуска синтеза |
-| Первый текстовый токен LLM | 8.13 s |
-| Первый аудиофрагмент в WebSocket | 8.62 s |
-| `chat.completed` | 9.07 s |
-| Сохранённый текст == произнесённому | да, `completed` |
-
-Реальная озвучка началась на 0.45 с раньше окончания генерации LLM.
+Поля `counters` и `last` показывают тайминги синтеза сегментов (`synthesize_start`,
+`audio_ready`, `sent`), `tts_waits`, количество вставок и ошибок; `fillers` — наличие
+подготовленных WAV для профиля. Для проверки протокола без реальных моделей используйте
+`voice_integration_check.py`, для полного цикла с моделями — `voice_real_check.py`.
+После правок TTS/Vulkan замеряйте задержки заново, не переносите старые значения.
 
 ## 8. Типичные проблемы
 
 | Симптом | Причина | Решение |
 |---|---|---|
-| `STT_NOT_CONFIGURED` | Нет пакета или модель не задана | `uv sync --extra voice-stt`, проверьте `STT_MODEL_DIR` |
-| `TTS_NOT_CONFIGURED` | Пустой `TTS_MODEL_PATH` | Укажите путь к `.onnx`, перезапустите backend |
+| `STT_NOT_CONFIGURED` | Нет пакета или модель не задана | `uv sync`, проверьте `STT_MODEL_DIR` |
+| `TTS_NOT_CONFIGURED` | Пустой `TTS_MODEL_PATH` у Piper или не выбран провайдер | Для Qwen проверьте `TTS_PROVIDER=qwen3_tts`, `QWEN_TTS_SERVICE_URL` и `/health`; для Piper укажите `.onnx` |
+| `Qwen3-TTS ... недоступен` | Не запущен `qwen_ggml_service.py` или неверный URL | Запустите runtime из `tts-runtime` и проверьте `GET :8765/health` |
 | `INVALID_AUDIO_FORMAT` | Пришли стерео/8-bit/не WAV | Записывайте mono PCM16 16 kHz |
 | `AUDIO_TOO_LONG` | Дольше 60 с | Нажмите «Завершить» раньше или измените лимит |
 | Микрофон не работает | Нет разрешения/устройства | Разрешите доступ, проверьте `arecord -l` |
@@ -201,6 +204,8 @@ uv run python ../scripts/voice_real_check.py
 | `ru_RU-dmitri-medium` датасет | CC0 | `MODEL_CARD` |
 | база `hifi_tts_92-medium` | CC BY 4.0 | требуется атрибуция |
 | `ru_RU-irina-medium` датасет | неизвестно | проверяйте перед использованием |
+| Qwen3-TTS GGUF веса | Apache-2.0 | по `model card`; модель скачивается вручную |
+| `qwentts.cpp` / `libqwen-abi5-vulkan.so` | не зафиксировано в репозитории | отдельный native runtime; уточняйте лицензию у upstream перед распространением |
 
 Лицензия runtime не распространяется автоматически на веса модели. Для новой модели
 обязательно читайте её `MODEL_CARD` и цепочку fine-tuning. Общую лицензию приложения

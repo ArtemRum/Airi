@@ -62,17 +62,27 @@ export type ChatEvent =
   | {
       type: 'voice.segment.started'
       request_id: string
-      payload: { segment_id: string; text: string }
+      payload: {
+        segment_id: string
+        text: string
+        emotion?: string
+        delivery?: string
+        filler?: boolean
+      }
     }
   | {
-      type: 'voice.audio_chunk'
+      type: 'voice.audio_segment'
       request_id: string
       payload: {
         segment_id: string
-        chunk_index: number
         sample_format: string
         sample_rate: number
         channels: number
+        byte_length: number
+        loop?: boolean
+        fade_in_ms?: number
+        fade_out_ms?: number
+        volume?: number
       }
     }
   | {
@@ -94,6 +104,7 @@ export type ChatEvent =
 export interface VoiceSettings {
   speed: number
   volume: number
+  profile_id: string
 }
 
 export interface ChatSendMessage {
@@ -118,6 +129,15 @@ export interface PlaybackAckMessage {
 }
 
 export type OutgoingMessage = ChatSendMessage | ChatInterruptMessage | PlaybackAckMessage
+
+export interface AiriProfile {
+  name: string
+  persona: string
+  preferences: string
+  voice_description: string
+  onboarding_completed: boolean
+  updated_at: string
+}
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected'
 export type OllamaStatus = 'checking' | 'available' | 'unavailable'

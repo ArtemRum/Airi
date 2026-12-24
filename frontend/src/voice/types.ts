@@ -34,12 +34,33 @@ export interface TranscriptionResponse {
   error: null
 }
 
-export interface AudioChunkMeta {
+/** Один полный PCM-аудиоблок, соответствующий целой фразе или филлеру. */
+export interface AudioSegmentMeta {
   segment_id: string
-  chunk_index: number
   sample_format: string
   sample_rate: number
   channels: number
+  byte_length: number
+  loop?: boolean
+  fade_in_ms?: number
+  fade_out_ms?: number
+  volume?: number
 }
 
 export type MicrophonePermission = 'prompt' | 'granted' | 'denied' | 'unsupported'
+
+
+export interface VoiceProfileOption {
+  id: string
+  name: string
+}
+
+export interface VoiceProfilesResponse {
+  profiles: VoiceProfileOption[]
+  default_profile: string
+  error?: string
+}
+
+export interface VoiceProfileCreatedResponse extends VoiceProfileOption {
+  description: string
+}

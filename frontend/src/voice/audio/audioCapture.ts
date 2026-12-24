@@ -11,10 +11,16 @@ import {
   resampleFloat32,
 } from './wavEncoder'
 
+import { VoiceActivityDetector } from './voiceActivityDetector'
+
 export interface RecordingResult {
   blob: Blob
   sampleRate: number
   durationMs: number
+}
+
+export interface AudioCaptureOptions {
+  detectSpeech?: boolean
 }
 
 function microphoneError(error: unknown): Error {
@@ -47,6 +53,14 @@ export class AudioCapture {
 
   onLimit: (() => void) | null = null
 
+  onSpeechEnd: ((recording: RecordingResult) => void) | null = null
+  onSpeechStart: (() => void) | null = null
+
+  private detector: VoiceActivityDetector | null = null
+  private preRollChunks: Float32Array[] = []
+  private preRollSamples = 0
+  private speechRecording = false
+
   get isRecording(): boolean {
     return this.recording
   }
@@ -55,7 +69,11 @@ export class AudioCapture {
     return this.recording ? Math.round(performance.now() - this.startedAt) : 0
   }
 
-  async start(deviceId?: string, maxSeconds = 60): Promise<void> {
+  async start(
+    deviceId?: string,
+    maxSeconds = 60,
+    options: AudioCaptureOptions = {},
+  ): Promise<void> {
     if (this.recording) return
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext) {
       throw new Error('Браузер не поддерживает запись с микрофона.')
@@ -75,6 +93,11 @@ export class AudioCapture {
 
     try {
       this.context = new AudioContext({ sampleRate: 16000 })
+      this.detector = options.detectSpeech
+        ? new VoiceActivityDetector({
+            sampleRate: this.context.sampleRate,
+          })
+        : null
       await this.context.resume()
       this.workletUrl = URL.createObjectURL(
         new Blob([pcmWorkletSource], { type: 'application/javascript' }),
@@ -84,8 +107,8 @@ export class AudioCapture {
       this.source = this.context.createMediaStreamSource(this.stream)
       this.node = new AudioWorkletNode(this.context, PCM_WORKLET_NAME)
       this.node.port.onmessage = (event: MessageEvent) => {
-        if (this.recording && event.data instanceof Float32Array) {
-          this.chunks.push(event.data)
+        if (event.data instanceof Float32Array) {
+          this.handleFrame(event.data)
         }
       }
       this.silent = this.context.createGain()
@@ -95,12 +118,17 @@ export class AudioCapture {
       this.silent.connect(this.context.destination)
 
       this.chunks = []
+      this.preRollChunks = []
+      this.preRollSamples = 0
+      this.speechRecording = false
       this.startedAt = performance.now()
       this.recording = true
-      this.timer = setTimeout(() => {
-        this.onLimit?.()
-        this.stop()
-      }, maxSeconds * 1000)
+      if (maxSeconds > 0) {
+        this.timer = setTimeout(() => {
+          this.onLimit?.()
+          this.stop()
+        }, maxSeconds * 1000)
+      }
     } catch (error) {
       this.cleanup()
       throw new Error(
@@ -145,7 +173,7 @@ export class AudioCapture {
       return []
     }
   }
-
+  
   private cleanup(): void {
     this.node?.port.close()
     this.node?.disconnect()
@@ -161,5 +189,77 @@ export class AudioCapture {
     this.context = null
     this.workletUrl = null
     this.chunks = []
+    this.detector?.reset()
+    this.detector = null
+    this.preRollChunks = []
+    this.preRollSamples = 0
+    this.speechRecording = false
+  }
+
+  private handleFrame(samples: Float32Array): void {
+    if (!this.recording) return
+
+    if (!this.detector) {
+      this.chunks.push(samples)
+      return
+    }
+
+    const event = this.detector.process(samples)
+
+    if (event?.type === 'speech-start') {
+      this.speechRecording = true
+
+      this.chunks = [
+        ...this.preRollChunks,
+        new Float32Array(samples),
+      ]
+
+      this.preRollChunks = []
+      this.preRollSamples = 0
+
+      this.onSpeechStart?.()
+      return
+    }
+
+    if (this.speechRecording) {
+      this.chunks.push(new Float32Array(samples))
+
+      if (event?.type === 'speech-end') {
+        this.speechRecording = false
+
+        if (event.accepted) {
+          const recording = this.stop()
+
+          if (recording) {
+            this.onSpeechEnd?.(recording)
+          }
+        } else {
+          this.chunks = []
+        }
+      }
+
+      return
+    }
+
+    this.bufferPreRoll(samples)
+  }
+
+  private bufferPreRoll(samples: Float32Array): void {
+    const chunk = new Float32Array(samples)
+
+    this.preRollChunks.push(chunk)
+    this.preRollSamples += chunk.length
+
+    const maxSamples = Math.ceil(
+      (this.context?.sampleRate ?? 16000) * 0.2,
+    )
+
+    while (
+      this.preRollSamples > maxSamples &&
+      this.preRollChunks.length > 1
+    ) {
+      const removed = this.preRollChunks.shift()!
+      this.preRollSamples -= removed.length
+    }
   }
 }

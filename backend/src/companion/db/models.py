@@ -31,6 +31,21 @@ class Session(Base):
     )
 
 
+class Profile(Base):
+    """Единственный профиль Airi: личность и постоянное описание голоса."""
+
+    __tablename__ = "profile"
+
+    id: Mapped[int] = mapped_column(primary_key=True, default=1)
+    name: Mapped[str] = mapped_column(String(60), default="Airi")
+    persona: Mapped[str] = mapped_column(Text, default="")
+    preferences: Mapped[str] = mapped_column(Text, default="")
+    voice_description: Mapped[str] = mapped_column(Text, default="")
+    onboarding_completed: Mapped[bool] = mapped_column(default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
+
+
 class Message(Base):
     __tablename__ = "messages"
     __table_args__ = (Index("ix_messages_session_created", "session_id", "created_at"),)

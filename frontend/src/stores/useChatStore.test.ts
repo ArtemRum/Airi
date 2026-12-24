@@ -130,14 +130,14 @@ describe('useChatStore voice', () => {
     const requestId = useChatStore.getState().activeRequestId!
     const meta = {
       segment_id: 's1',
-      chunk_index: 0,
       sample_format: 'pcm_s16le',
       sample_rate: 22050,
       channels: 1,
+      byte_length: 4,
     }
 
     useChatStore.getState().onEvent({
-      type: 'voice.audio_chunk',
+      type: 'voice.audio_segment',
       request_id: requestId,
       payload: meta,
     })

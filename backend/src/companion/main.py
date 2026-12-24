@@ -1,5 +1,8 @@
 """Точка входа FastAPI-приложения."""
 
+import asyncio
+import logging
+import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -7,16 +10,33 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from companion.api.memory_routes import router as memory_router
+from companion.api.persona_routes import router as persona_router
+from companion.api.profile_routes import router as profile_router
 from companion.api.routes import router as api_router
+from companion.api.setup_routes import router as setup_router
 from companion.api.voice_routes import router as voice_router
 from companion.api.websocket import router as ws_router
 from companion.core.config import Settings, get_settings
 from companion.db.session import Database
 from companion.llm.ollama import OllamaProvider
 from companion.llm.protocol import LLMError, LLMProvider, ModelNotFoundError, OllamaUnavailableError
+from companion.memory.embeddings import OllamaEmbeddingProvider
+from companion.memory.errors import MEMORY_ERROR_STATUS, MemoryError
+from companion.memory.events import MemoryEventBus
+from companion.memory.jobs import JobRunner
+from companion.memory.service import MemoryService
+from companion.memory.store import MemoryStore
+from companion.persona.events import PersonaEventBus
+from companion.persona.service import PersonaService
 from companion.services.chat import ChatFlowError, ChatService, SessionNotFoundError
+from companion.services.profile import ProfileService
+from companion.setup.service import SetupService
 from companion.voice.errors import VoiceError
+from companion.voice.filler_preloader import IdleFillerPreloader
 from companion.voice.manager import VoiceManager
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -34,16 +54,95 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         think=settings.ollama_think,
     )
     app.state.provider = provider
-    app.state.chat_service = ChatService(database, provider, settings)
+
+    persona_bus = PersonaEventBus()
+    app.state.persona_event_bus = persona_bus
+    persona_service = PersonaService(database, settings, bus=persona_bus)
+    await persona_service.initialize()
+    app.state.persona_service = persona_service
+
+    profile_service = ProfileService(
+        database, settings, on_updated=persona_service.sync_from_profile
+    )
+    app.state.profile_service = profile_service
+
+    setup_service = SetupService(database, persona_service, bus=persona_bus)
+    app.state.setup_service = setup_service
+
+    bus = MemoryEventBus()
+    app.state.memory_event_bus = bus
+    embeddings = OllamaEmbeddingProvider(settings)
+    app.state.embeddings = embeddings
+    memory_service = MemoryService(database, settings, provider, embeddings=embeddings, bus=bus)
+    app.state.memory_service = memory_service
+
+    # Первоначальная индексация существующих воспоминаний: только недостающие
+    # или устаревшие индексы, в отдельной задаче, не блокируя запуск Backend.
+    backfill_task: asyncio.Task[None] | None = None
+    if (
+        settings.memory_enabled
+        and settings.memory_embedding_enabled
+        and settings.memory_embedding_model.strip()
+    ):
+
+        async def _startup_backfill() -> None:
+            try:
+                stats = await memory_service.backfill_missing_indexes()
+                if stats.get("queued") or stats.get("fts_rebuilt"):
+                    logger.info("Backfill индексов памяти: %s", stats)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Не удалось выполнить backfill индексов памяти", exc_info=True)
+
+        backfill_task = asyncio.create_task(_startup_backfill())
+    app.state.memory_backfill_task = backfill_task
+
+    app.state.chat_service = ChatService(
+        database,
+        provider,
+        settings,
+        profile_service,
+        memory=memory_service if settings.memory_enabled else None,
+        persona=persona_service,
+    )
+
+    job_runner = JobRunner(
+        MemoryStore(database),
+        settings,
+        {
+            "extract_turn": lambda payload: memory_service.process_turn(
+                uuid.UUID(payload["turn_id"]), payload.get("model") or None
+            ),
+            "embed_item": lambda payload: memory_service.index_item(uuid.UUID(payload["item_id"])),
+            "consolidate": lambda _payload: memory_service.consolidate(),
+            "prospective_check": lambda _payload: memory_service.check_prospective(),
+        },
+    )
+    job_task = asyncio.create_task(job_runner.run()) if settings.memory_job_enabled else None
+    app.state.memory_job_task = job_task
 
     voice_manager: VoiceManager = app.state.voice_manager or VoiceManager(settings)
     app.state.voice_manager = voice_manager
+    preloader = IdleFillerPreloader(voice_manager)
+    preloader_task = asyncio.create_task(preloader.run())
+    app.state.filler_preloader_task = preloader_task
 
-    yield
-
-    await voice_manager.aclose()
-    await provider.aclose()
-    await database.close()
+    try:
+        yield
+    finally:
+        tasks = (preloader_task, job_task, backfill_task)
+        for task in tasks:
+            if task is not None:
+                task.cancel()
+        await asyncio.gather(
+            *[task for task in tasks if task is not None],
+            return_exceptions=True,
+        )
+        await voice_manager.aclose()
+        await embeddings.aclose()
+        await provider.aclose()
+        await database.close()
 
 
 def create_app(
@@ -66,11 +165,15 @@ def create_app(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
         allow_headers=["Content-Type"],
     )
 
     app.include_router(api_router)
+    app.include_router(profile_router)
+    app.include_router(memory_router)
+    app.include_router(persona_router)
+    app.include_router(setup_router)
     app.include_router(voice_router)
     app.include_router(ws_router)
 
@@ -100,6 +203,13 @@ def create_app(
         return JSONResponse(
             status_code=404,
             content={"detail": {"code": exc.code, "message": str(exc)}},
+        )
+
+    @app.exception_handler(MemoryError)
+    async def memory_error(_request: Request, exc: MemoryError) -> JSONResponse:
+        return JSONResponse(
+            status_code=MEMORY_ERROR_STATUS.get(exc.code, 400),
+            content={"detail": {"code": exc.code, "message": exc.message}},
         )
 
     @app.exception_handler(VoiceError)

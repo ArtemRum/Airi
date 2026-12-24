@@ -1,0 +1,391 @@
+import { useEffect, useState } from 'react'
+
+import { Icon } from './Icon'
+import { useMemoryStore, type MemoryTab } from '../stores/useMemoryStore'
+import type { MemoryCreatePayload, MemoryItem, MemoryUpdatePayload } from '../memory/types'
+
+const TABS: { id: MemoryTab; label: string }[] = [
+  { id: 'overview', label: 'Обзор' },
+  { id: 'episodic', label: 'Эпизоды' },
+  { id: 'semantic', label: 'Факты' },
+  { id: 'working', label: 'Рабочая' },
+  { id: 'procedural', label: 'Процедуры' },
+  { id: 'prospective', label: 'Задачи' },
+  { id: 'core', label: 'Core' },
+  { id: 'archived', label: 'Архив' },
+  { id: 'candidates', label: 'Кандидаты' },
+]
+
+const inputClass =
+  'mt-1 w-full rounded-lg border border-white/10 bg-[#0b0d12] px-2.5 py-1.5 text-sm text-slate-100'
+const secondary =
+  'rounded-lg border border-white/10 px-2.5 py-1.5 text-[11px] text-slate-300 hover:bg-white/5 disabled:opacity-40'
+const primary =
+  'rounded-lg bg-indigo-500 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-400 disabled:opacity-40'
+
+function KindLabel({ item }: { item: MemoryItem }) {
+  return (
+    <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-[10px] text-indigo-200">
+      {item.kind}
+    </span>
+  )
+}
+
+export function MemoryBrowser() {
+  const store = useMemoryStore()
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [importance, setImportance] = useState(0.5)
+  const [newContent, setNewContent] = useState('')
+  const [showCreate, setShowCreate] = useState(false)
+
+  useEffect(() => {
+    if (!store.open) return
+    void store.load()
+    void store.loadSuggestions()
+    void store.loadDiagnostics()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.open, store.tab])
+
+  useEffect(() => {
+    if (!store.open) return
+    const interval = window.setInterval(() => {
+      void store.loadDiagnostics()
+    }, 20_000)
+    return () => window.clearInterval(interval)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store.open])
+
+  useEffect(() => {
+    if (!store.selected) return
+    setDraft(store.selected.content)
+    setImportance(store.selected.importance)
+    setEditing(false)
+  }, [store.selected])
+
+  if (!store.open) return null
+
+  const selected = store.selected
+
+  const save = async () => {
+    if (!selected) return
+    const patch: MemoryUpdatePayload = { content: draft, importance }
+    if (await store.update(selected.id, patch)) setEditing(false)
+  }
+
+  const create = async () => {
+    if (!newContent.trim()) return
+    const payload: MemoryCreatePayload = {
+      kind: store.tab === 'overview' ? 'semantic' : (store.tab as MemoryCreatePayload['kind']),
+      content: newContent.trim(),
+      importance,
+    }
+    if (await store.create(payload)) {
+      setNewContent('')
+      setShowCreate(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-3"
+      role="dialog"
+      aria-label="Управление памятью"
+    >
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0e1118] shadow-2xl">
+        <div className="flex items-center gap-3 border-b border-white/[0.06] px-4 py-3">
+          <Icon name="brain" className="h-5 w-5 text-indigo-300" />
+          <h2 className="text-sm font-medium text-slate-100">Память Airi</h2>
+          <input
+            value={store.query}
+            onChange={(event) => store.setQuery(event.target.value)}
+            onKeyDown={(event) => event.key === 'Enter' && void store.search()}
+            placeholder="Поиск по памяти (гибридный)"
+            aria-label="Поиск по памяти"
+            className="ml-2 min-w-[160px] flex-1 rounded-lg border border-white/10 bg-[#0b0d12] px-3 py-1.5 text-xs text-slate-100"
+          />
+          <button type="button" className={secondary} onClick={() => void store.search()}>
+            Найти
+          </button>
+          <button
+            type="button"
+            className={secondary}
+            onClick={() => void store.consolidate()}
+            disabled={store.busy}
+          >
+            Консолидировать
+          </button>
+          <button
+            type="button"
+            onClick={() => store.setOpen(false)}
+            aria-label="Закрыть память"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-white/5"
+          >
+            <Icon name="close" />
+          </button>
+        </div>
+
+        <nav aria-label="Разделы памяти" className="flex flex-wrap gap-1 border-b border-white/[0.06] px-3 py-2">
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => store.setTab(tab.id)}
+              aria-pressed={store.tab === tab.id}
+              className={`rounded-lg px-2.5 py-1 text-[11px] ${
+                store.tab === tab.id
+                  ? 'bg-indigo-500/20 text-indigo-100'
+                  : 'text-slate-400 hover:bg-white/5'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+
+        <div className="flex min-h-0 flex-1">
+          <div className="w-72 shrink-0 overflow-y-auto border-r border-white/[0.06] p-2">
+            <button
+              type="button"
+              className={`mb-2 w-full ${secondary}`}
+              onClick={() => setShowCreate((value) => !value)}
+            >
+              {showCreate ? 'Отмена' : '+ Новая запись'}
+            </button>
+            {showCreate && (
+              <div className="mb-3 rounded-lg border border-white/[0.07] p-2">
+                <textarea
+                  value={newContent}
+                  onChange={(event) => setNewContent(event.target.value)}
+                  rows={3}
+                  maxLength={8000}
+                  aria-label="Содержимое новой записи"
+                  placeholder="Что запомнить?"
+                  className={inputClass}
+                />
+                <button
+                  type="button"
+                  className={`mt-2 w-full ${primary}`}
+                  onClick={() => void create()}
+                  disabled={store.busy || !newContent.trim()}
+                >
+                  Сохранить
+                </button>
+              </div>
+            )}
+            {store.loading && (
+              <p role="status" className="p-3 text-[11px] text-slate-400">
+                Загружаем память…
+              </p>
+            )}
+            {!store.loading && store.items.length === 0 && (
+              <p role="status" className="p-3 text-[11px] text-slate-500">
+                В этом разделе пока пусто.
+              </p>
+            )}
+            {store.items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => void store.select(item.id)}
+                className={`mb-1 w-full rounded-lg p-2 text-left ${
+                  selected?.id === item.id ? 'bg-white/[0.07]' : 'hover:bg-white/[0.04]'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <KindLabel item={item} />
+                  <span className="text-[10px] text-slate-500">{item.status}</span>
+                </span>
+                <span className="mt-1 line-clamp-2 block text-[11px] text-slate-200">
+                  {item.title || item.content}
+                </span>
+                <span className="text-[10px] text-slate-500">
+                  важность {item.importance.toFixed(2)} · уверенность {item.confidence.toFixed(2)}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="min-w-0 flex-1 overflow-y-auto p-4">
+            {store.error && (
+              <p role="alert" className="mb-3 text-[11px] text-rose-300">
+                {store.error}
+              </p>
+            )}
+            {!selected && (
+              <p className="text-xs text-slate-500">
+                Выберите воспоминание, чтобы увидеть содержимое, источники и связи.
+              </p>
+            )}
+            {selected && (
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <KindLabel item={selected} />
+                  <span className="text-[11px] text-slate-500">
+                    {selected.status} · {selected.created_at.slice(0, 19)}
+                  </span>
+                </div>
+                {editing ? (
+                  <textarea
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    rows={8}
+                    maxLength={8000}
+                    aria-label="Редактирование содержимого"
+                    className={inputClass}
+                  />
+                ) : (
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">
+                    {selected.content}
+                  </p>
+                )}
+                <label className="block text-xs text-slate-400">
+                  Важность: {importance.toFixed(2)}
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={importance}
+                    onChange={(event) => setImportance(Number(event.target.value))}
+                    className="mt-1 w-full accent-indigo-400"
+                    aria-label="Важность"
+                  />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {editing ? (
+                    <button type="button" className={primary} onClick={() => void save()} disabled={store.busy}>
+                      Сохранить
+                    </button>
+                  ) : (
+                    <button type="button" className={secondary} onClick={() => setEditing(true)}>
+                      Редактировать
+                    </button>
+                  )}
+                  {selected.status === 'archived' ? (
+                    <button type="button" className={secondary} onClick={() => void store.restore(selected.id)}>
+                      Восстановить
+                    </button>
+                  ) : (
+                    <button type="button" className={secondary} onClick={() => void store.archive(selected.id)}>
+                      В архив
+                    </button>
+                  )}
+                  <button type="button" className={secondary} onClick={() => void store.remove(selected.id)}>
+                    Удалить
+                  </button>
+                  {selected.kind === 'prospective' && (
+                    <select
+                      aria-label="Состояние задачи"
+                      value={selected.metadata.details.task_state ?? 'pending'}
+                      onChange={(event) => {
+                        void store.setProspectiveState(selected.id, event.target.value)
+                      }}
+                      className="rounded-lg border border-white/10 bg-[#0b0d12] px-2 py-1 text-xs"
+                    >
+                      {['pending', 'active', 'due', 'completed', 'cancelled', 'expired'].map((state) => (
+                        <option key={state} value={state}>
+                          {state}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <div className="rounded-xl border border-white/[0.07] p-3">
+                  <h3 className="text-[11px] uppercase tracking-widest text-slate-500">Источники</h3>
+                  {selected.sources.length === 0 && (
+                    <p className="mt-1 text-[11px] text-slate-500">Источник не указан.</p>
+                  )}
+                  {selected.sources.map((source) => (
+                    <p key={source.id} className="mt-1 text-[11px] text-slate-300">
+                      {source.source_type} · {source.evidence_type} · {source.source_id ?? '—'}
+                      {source.source_excerpt && (
+                        <span className="block text-slate-500">«{source.source_excerpt.slice(0, 160)}»</span>
+                      )}
+                    </p>
+                  ))}
+                </div>
+                <div className="rounded-xl border border-white/[0.07] p-3">
+                  <h3 className="text-[11px] uppercase tracking-widest text-slate-500">Связи</h3>
+                  {selected.relations.length === 0 && (
+                    <p className="mt-1 text-[11px] text-slate-500">Связей нет.</p>
+                  )}
+                  {selected.relations.map((relation) => (
+                    <p key={relation.id} className="mt-1 text-[11px] text-slate-300">
+                      {relation.relation_type} → {relation.target_item_id.slice(0, 8)}
+                    </p>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {store.tab === 'overview' && store.suggestions.length > 0 && (
+          <div className="border-t border-white/[0.06] p-3">
+            <h3 className="text-[11px] uppercase tracking-widest text-slate-500">
+              Предложения Core Memory
+            </h3>
+            {store.suggestions.map((suggestion) => (
+              <div key={suggestion.id} className="mt-2 flex items-center gap-2 text-[11px]">
+                <span className="min-w-0 flex-1 truncate text-slate-300">
+                  {String(suggestion.payload.content ?? suggestion.id)}
+                </span>
+                <button
+                  type="button"
+                  className={secondary}
+                  onClick={() => void store.resolveSuggestion(suggestion.id, true)}
+                  disabled={store.busy}
+                >
+                  Принять
+                </button>
+                <button
+                  type="button"
+                  className={secondary}
+                  onClick={() => void store.resolveSuggestion(suggestion.id, false)}
+                  disabled={store.busy}
+                >
+                  Отклонить
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="border-t border-white/[0.06] px-4 py-2 text-[10px] text-slate-500">
+          {store.diagnosticsError && (
+            <p role="alert" className="mb-1 text-rose-300">
+              Ошибка диагностики: {store.diagnosticsError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {store.diagnostics ? (
+              <>
+                <span>FTS5: {store.diagnostics.fts_available ? 'вкл' : 'выкл'}</span>
+                <span>Embeddings: {store.diagnostics.embedding_model || 'выкл'}</span>
+                <span>Векторов: {store.diagnostics.vectors}</span>
+                <span>Без embeddings: {store.diagnostics.items_without_embedding}</span>
+                <span>В очереди: {store.diagnostics.embed_jobs_queued}</span>
+                <span>Выполняется: {store.diagnostics.embed_jobs_running}</span>
+                <span>Завершено: {store.diagnostics.embed_jobs_completed}</span>
+                <span>Ошибки: {store.diagnostics.embed_jobs_failed}</span>
+                <span>Индексация: пропущено {store.diagnostics.embed_jobs_skipped}</span>
+              </>
+            ) : (
+              <span>Диагностика памяти недоступна.</span>
+            )}
+            <button
+              type="button"
+              className={secondary}
+              onClick={() => void store.loadDiagnostics()}
+              disabled={store.diagnosticsLoading}
+            >
+              {store.diagnosticsLoading ? 'Обновляем…' : 'Обновить'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

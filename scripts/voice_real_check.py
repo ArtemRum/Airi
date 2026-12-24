@@ -71,7 +71,7 @@ async def main() -> None:
                     if "first_segment" not in timings:
                         timings["first_segment"] = time.monotonic() - started
                     segments.append(event["payload"]["segment_id"])
-                elif kind == "voice.audio_chunk":
+                elif kind == "voice.audio_segment":
                     await socket.recv()  # бинарный PCM16
                     chunk_count += 1
                     if "first_audio" not in timings:
@@ -99,7 +99,7 @@ async def main() -> None:
 
     for name, value in timings.items():
         print(f"{name:20} {value:.2f}s")
-    print("segments:", len(segments), "audio chunks:", chunk_count)
+    print("segments:", len(segments), "audio segments:", chunk_count)
     print("spoken:", repr(spoken))
     print("saved: ", repr(messages[1]["content"]), messages[1]["status"])
     assert messages[1]["status"] == "completed"

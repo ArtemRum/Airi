@@ -4,11 +4,13 @@ import io
 import wave
 from array import array
 
+import httpx
 from fastapi.testclient import TestClient
 
 from companion.core.config import Settings
 from companion.main import create_app
 from companion.voice.manager import VoiceManager
+from companion.voice.providers.tts_protocol import AudioChunk
 from tests.fakes import FakeProvider, FakeSTT
 
 
@@ -34,6 +36,56 @@ def test_voice_status_without_models(settings: Settings, voice_manager: VoiceMan
     assert body["tts"]["available"] is False
     assert body["stt"]["detail"]
     assert body["tts"]["detail"]
+
+
+class FakeVoiceProfileTTS:
+    async def design_voice(self, text: str, instruct: str) -> AudioChunk:
+        assert text == "Привет!"
+        assert instruct == "Мягкий голос."
+        return AudioChunk(data=array("h", [100, -100]).tobytes(), sample_rate=24000)
+
+    async def create_voice_profile(self, **kwargs: object) -> dict[str, str]:
+        assert kwargs["name"] == "Мой голос"
+        assert kwargs["description"] == "Мягкий голос."
+        assert kwargs["reference_text"] == "Привет!"
+        assert kwargs["reference_wav"] == b"approved-reference-wav"
+        return {"id": "custom-a1b2c3d4", "name": "Мой голос"}
+
+
+async def test_voice_design_preview_returns_wav(settings: Settings, voice_manager: VoiceManager) -> None:
+    voice_manager.tts = FakeVoiceProfileTTS()  # type: ignore[assignment]
+    app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/voice/design/preview",
+            json={"text": "Привет!", "instruct": "Мягкий голос."},
+        )
+    assert response.status_code == 200
+    with wave.open(io.BytesIO(response.content), "rb") as wav:
+        assert wav.getframerate() == 24000
+        assert wav.getnchannels() == 1
+        assert wav.getsampwidth() == 2
+        assert wav.getnframes() == 2
+
+
+async def test_create_voice_profile_uses_uploaded_approved_sample(
+    settings: Settings,
+    voice_manager: VoiceManager,
+) -> None:
+    voice_manager.tts = FakeVoiceProfileTTS()  # type: ignore[assignment]
+    app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/voice/profiles",
+            data={
+                "name": "Мой голос",
+                "description": "Мягкий голос.",
+                "reference_text": "Привет!",
+            },
+            files={"file": ("reference.wav", b"approved-reference-wav", "audio/wav")},
+        )
+    assert response.status_code == 201
+    assert response.json()["id"] == "custom-a1b2c3d4"
 
 
 def test_voice_disabled(settings: Settings) -> None:

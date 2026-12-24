@@ -17,12 +17,12 @@ _SENTINEL = object()
 class PiperTTS:
     """Модель загружается один раз; синтез выполняется вне event loop."""
 
-    def __init__(self, config: VoiceConfig) -> None:
+    def __init__(self, config: VoiceConfig, provider_name: str | None = None) -> None:
         self._config = config
         self._voice = None
         self._module = None
 
-        if not config.enabled or config.tts_provider != "piper":
+        if not config.enabled or config.tts_provider != (provider_name or "piper"):
             raise TTSNotConfiguredError("TTS выключен или выбран другой провайдер.")
         if config.tts_model_path is None:
             raise TTSNotConfiguredError("TTS_MODEL_PATH не задан.")
@@ -47,7 +47,7 @@ class PiperTTS:
     async def synthesize(
         self,
         text: str,
-        settings: dict[str, float],
+        settings: dict[str, object],
     ) -> AsyncIterator[AudioChunk]:
         if self._voice is None or self._module is None:
             raise TTSNotConfiguredError("TTS не готов.")

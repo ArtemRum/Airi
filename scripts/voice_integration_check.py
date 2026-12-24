@@ -91,7 +91,7 @@ def main() -> None:
                         if "first_segment" not in timings:
                             timings["first_segment"] = time.monotonic() - started
                         segments.append(event["payload"]["segment_id"])
-                    elif kind == "voice.audio_chunk":
+                    elif kind == "voice.audio_segment":
                         websocket.receive_bytes()
                         audio_count += 1
                         if "first_audio" not in timings:
@@ -123,7 +123,7 @@ def main() -> None:
 
         for name, value in timings.items():
             print(f"{name:20} {value:.2f}s")
-        print(f"audio chunks:      {audio_count}")
+        print(f"audio segments:      {audio_count}")
         print(f"segments:          {len(segments)}")
         print(f"spoken text:       {spoken!r}")
         print(f"saved text:        {messages[1]['content']!r}")

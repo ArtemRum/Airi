@@ -1,18 +1,16 @@
 import { useState } from 'react'
 
 import { useChatStore } from '../stores/useChatStore'
-import { useVoiceInput } from '../voice/hooks/useVoiceInput'
 import { useAudioPlayback } from '../voice/hooks/useAudioPlayback'
+import type { VoiceInputController } from '../voice/hooks/useVoiceInput'
 import { MicrophoneButton } from '../voice/components/MicrophoneButton'
-import { VoiceSettings } from '../voice/components/VoiceSettings'
 import { VoiceStatus } from '../voice/components/VoiceStatus'
 import { Icon } from './Icon'
 
 const MAX_LENGTH = 4000
 
-export function Composer() {
+export function Composer({ input }: { input: VoiceInputController }) {
   const [value, setValue] = useState('')
-  const input = useVoiceInput()
   useAudioPlayback()
 
   const send = useChatStore((state) => state.send)
@@ -68,7 +66,6 @@ export function Composer() {
       <div className="mx-auto max-w-3xl space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <VoiceStatus permission={input.permission} voiceState={input.voiceState} />
-          <VoiceSettings input={input} />
         </div>
 
         {recognizedText && (

@@ -1,0 +1,298 @@
+"""HTTP bridge to the already built qwentts.cpp GGUF runtime.
+
+Run this script with the Python environment that contains qwentts_cpp_cpu and NumPy,
+for example ``.venv-ggml-opt``. The GGUF models and Vulkan library are not downloaded
+or modified by this service.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+LOGGER = logging.getLogger("airi.qwen_ggml")
+RUNTIME_DIR = Path(__file__).resolve().parent
+DEFAULT_MODEL_DIR = RUNTIME_DIR.parent / "backend/data/models/voice/qwen3-tts-gguf"
+
+
+def _runtime_path(value: str | Path) -> Path:
+    """Resolve relative runtime paths against this script, never as a bare soname.
+
+    ctypes.CDLL does not search the current directory for a path without a slash.
+    Path("./library.so") stringifies to "library.so", so resolve it before passing
+    it to the native binding.
+    """
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = RUNTIME_DIR / path
+    return path.resolve()
+
+
+MODEL_DIR = _runtime_path(
+    os.environ.get("QWEN_TTS_MODEL_DIR", str(DEFAULT_MODEL_DIR))
+)
+BACKEND = os.environ.get("QWEN_TTS_BACKEND", "vulkan").strip().lower()
+LIBRARY_PATH = _runtime_path(
+    os.environ.get("QWEN_TTS_LIBRARY_PATH", str(RUNTIME_DIR / "libqwen-abi5-vulkan.so"))
+)
+USE_FA = os.environ.get("QWEN_TTS_USE_FA", "true").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+CPU_THREADS = max(1, int(os.environ.get("QWEN_TTS_CPU_THREADS", "6")))
+MAX_NEW_TOKENS = max(16, int(os.environ.get("QWEN_TTS_MAX_NEW_TOKENS", "256")))
+HOST = os.environ.get("QWEN_TTS_HOST", "127.0.0.1")
+PORT = int(os.environ.get("QWEN_TTS_PORT", "8765"))
+MAX_REQUEST_BYTES = 128 * 1024
+
+_tts: Any | None = None
+_talker_path: Path | None = None
+_codec_path: Path | None = None
+_synthesis_lock = threading.Lock()
+
+
+def _find_model(filename: str, explicit_env: str) -> Path:
+    explicit = os.environ.get(explicit_env)
+    if explicit:
+        path = _runtime_path(explicit)
+        if not path.is_file():
+            raise FileNotFoundError(f"{explicit_env} points to a missing file: {path}")
+        return path
+    matches = sorted(MODEL_DIR.rglob(filename)) if MODEL_DIR.is_dir() else []
+    if not matches:
+        raise FileNotFoundError(f"Не найдена модель {filename} внутри {MODEL_DIR}")
+    return matches[0]
+
+
+def load_runtime() -> None:
+    """Load the native GGUF runtime once when the service starts."""
+    global _tts, _talker_path, _codec_path
+
+    try:
+        from qwentts_cpp_cpu import QwenTTS
+    except ImportError as exc:
+        raise RuntimeError(
+            "Не найден qwentts_cpp_cpu. Запустите сервис через Python-окружение, "
+            "в котором установлен binding qwentts.cpp (например .venv-ggml-opt)."
+        ) from exc
+
+    _talker_path = _find_model(
+        "qwen-talker-1.7b-voicedesign-Q4_K_M.gguf",
+        "QWEN_TTS_TALKER_PATH",
+    )
+    _codec_path = _find_model(
+        "qwen-tokenizer-12hz-Q4_K_M.gguf",
+        "QWEN_TTS_CODEC_PATH",
+    )
+
+    kwargs: dict[str, object] = {
+        "talker_path": str(_talker_path),
+        "codec_path": str(_codec_path),
+        "use_fa": USE_FA,
+    }
+    if BACKEND == "vulkan":
+        if not LIBRARY_PATH.is_file():
+            raise FileNotFoundError(f"Vulkan library not found: {LIBRARY_PATH}")
+        kwargs["library_path"] = str(LIBRARY_PATH)
+    elif BACKEND == "cpu":
+        kwargs["cpu_threads"] = CPU_THREADS
+    else:
+        raise ValueError("QWEN_TTS_BACKEND must be 'vulkan' or 'cpu'")
+
+    _tts = QwenTTS(**kwargs)
+    LOGGER.info(
+        "Qwen GGUF ready: backend=%s fa=%s talker=%s codec=%s",
+        BACKEND,
+        USE_FA,
+        _talker_path,
+        _codec_path,
+    )
+
+
+def _to_pcm16(samples: object, volume: float) -> bytes:
+    audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+    if not audio.size:
+        return b""
+    audio = np.nan_to_num(audio, nan=0.0, posinf=1.0, neginf=-1.0)
+    if volume != 1.0:
+        audio = audio * volume
+    return (np.clip(audio, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+
+
+class QwenHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "AiriQwenGGUF/0.1"
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        LOGGER.info("%s - %s", self.address_string(), fmt % args)
+
+    def _json(self, status: int, payload: dict[str, object]) -> None:
+        raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
+        self.close_connection = True
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path != "/health":
+            self._json(404, {"error": "not_found"})
+            return
+        self._json(
+            200 if _tts is not None else 503,
+            {
+                "status": "ok" if _tts is not None else "not_ready",
+                "backend": BACKEND,
+                "use_fa": USE_FA,
+                "talker": str(_talker_path) if _talker_path else None,
+                "codec": str(_codec_path) if _codec_path else None,
+                "library": str(LIBRARY_PATH) if BACKEND == "vulkan" else None,
+            },
+        )
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.path != "/stream":
+            self._json(404, {"error": "not_found"})
+            return
+        if _tts is None:
+            self._json(503, {"error": "runtime_not_ready"})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > MAX_REQUEST_BYTES:
+                self._json(413, {"error": "invalid_request_size"})
+                return
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("request body must be a JSON object")
+            text = str(payload.get("text", "")).strip()
+            if not text or len(text) > 2000:
+                self._json(422, {"error": "text_must_contain_1_to_2000_characters"})
+                return
+            language = str(payload.get("language", "Russian")).strip()
+            if not language or len(language) > 64:
+                self._json(422, {"error": "language_must_contain_1_to_64_characters"})
+                return
+            instruct = str(payload.get("instruct", ""))[:4000]
+            volume = float(payload.get("volume", 1.0))
+            if not 0.0 <= volume <= 2.0:
+                self._json(422, {"error": "volume_out_of_range"})
+                return
+            seed = payload.get("seed")
+            seed_value = int(seed) if seed is not None else 42
+            max_new_tokens = int(payload.get("max_new_tokens", MAX_NEW_TOKENS))
+            max_new_tokens = max(16, min(max_new_tokens, 2048))
+        except (ValueError, TypeError, json.JSONDecodeError) as exc:
+            self._json(400, {"error": f"invalid_request: {exc}"})
+            return
+
+        iterator = None
+        lock_acquired = False
+        try:
+            # One native context is intentionally used at a time. The backend's own queue
+            # handles playback while this lock protects the non-thread-safe model instance.
+            _synthesis_lock.acquire()
+            lock_acquired = True
+            kwargs: dict[str, object] = {
+                "text": text,
+                "lang": language,
+                "instruct": instruct,
+                "max_new_tokens": max_new_tokens,
+            }
+            if seed_value is not None:
+                kwargs["seed"] = seed_value
+            iterator = iter(_tts.stream(**kwargs))
+            first = next(iterator, None)
+            if first is None:
+                _synthesis_lock.release()
+                lock_acquired = False
+                self._json(500, {"error": "qwen_returned_no_audio"})
+                return
+            first_chunk, sample_rate = first
+            sample_rate = int(sample_rate)
+            if sample_rate < 8000:
+                _synthesis_lock.release()
+                lock_acquired = False
+                self._json(500, {"error": "invalid_sample_rate"})
+                return
+        except Exception as exc:
+            if lock_acquired:
+                _synthesis_lock.release()
+                lock_acquired = False
+            LOGGER.exception("Qwen failed before first audio chunk")
+            self._json(500, {"error": f"synthesis_failed: {exc}"})
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.send_header("X-Sample-Rate", str(sample_rate))
+        self.send_header("X-Audio-Format", "pcm_s16le")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+        def write_chunk(data: bytes) -> None:
+            if not data:
+                return
+            self.wfile.write(f"{len(data):X}\r\n".encode("ascii"))
+            self.wfile.write(data)
+            self.wfile.write(b"\r\n")
+            self.wfile.flush()
+
+        try:
+            write_chunk(_to_pcm16(first_chunk, volume))
+            for chunk, current_rate in iterator:
+                if int(current_rate) != sample_rate:
+                    raise RuntimeError("sample rate changed during one synthesis stream")
+                write_chunk(_to_pcm16(chunk, volume))
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            LOGGER.info("Client disconnected during Qwen synthesis")
+        except Exception:
+            # Do not write the terminating chunk on errors: HTTPX then reports an
+            # incomplete response instead of silently accepting truncated speech.
+            LOGGER.exception("Qwen stream failed after response headers were sent")
+            self.close_connection = True
+        finally:
+            close = getattr(iterator, "close", None)
+            if close is not None:
+                try:
+                    close()
+                except Exception:
+                    LOGGER.debug("Failed to close Qwen stream iterator", exc_info=True)
+            if lock_acquired:
+                _synthesis_lock.release()
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=os.environ.get("QWEN_TTS_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    load_runtime()
+    server = ThreadingHTTPServer((HOST, PORT), QwenHandler)
+    server.daemon_threads = True
+    LOGGER.info("Airi Qwen GGUF service listening on http://%s:%s", HOST, PORT)
+    try:
+        server.serve_forever(poll_interval=0.25)
+    except KeyboardInterrupt:
+        LOGGER.info("Stopping Airi Qwen GGUF service")
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
