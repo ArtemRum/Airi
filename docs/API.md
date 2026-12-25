@@ -266,9 +266,10 @@ Frontend в dev-режиме обращается к тому же префик�
 
 ### GET /api/v1/memory/search
 
-`?q=...` (1–500 символов), дополнительно `session_id`, `limit`. Возвращает тот же
-формат, что список: простой текстовый поиск; гибридный поиск (FTS5 + embeddings + RRF)
-не реализован.
+`?q=...` (1–500 символов), дополнительно `session_id`, `limit` (ограничивается
+`MEMORY_SEARCH_MAX_RESULTS`). Возвращает гибридный поиск FTS5 + embeddings (Ollama) + RRF
+с весами важности/уверенности/типа и порогом смысловой релевантности; при недоступности
+embeddings работает FTS5, при ошибке FTS — lexical fallback.
 
 ### GET /api/v1/memory/context
 

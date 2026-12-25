@@ -63,16 +63,24 @@ chat.send (текст или голос)
 ## 4. Поиск
 
 1. **FTS5** — виртуальная таблица `memory_fts(item_id UNINDEXED, title, content, summary, tags)`;
-   синхронизация при создании, изменении, архивировании, удалении; `ORDER BY rank` (BM25).
+   синхронизация при создании, изменении и удалении; `ORDER BY rank` (BM25). Архивные и
+   candidate-записи могут оставаться в FTS5 для целостности диагностики/backfill, но
+   исключаются из поиска на уровне кандидатов (`status="active"` и не истекли).
 2. **Embeddings** — `EmbeddingProvider` с реализацией `OllamaEmbeddingProvider`
    (`POST /api/embed`). Векторы хранятся в `memory_embeddings` (JSON-массив), уникальность
-   `(item_id, model)`, инвалидация по `text_hash` при изменении текста.
+   `(item_id, model)`, инвалидация по `text_hash` при изменении текста. Dense-поиск
+   отсекает нерелевантные результаты по `MEMORY_SEARCH_DENSE_MIN_SCORE` (по умолчанию 0.5)
+   и относительному порогу 0.75 от лучшего cosine: запрос без смысловой близости не
+   подмешивает случайные записи.
 3. **RRF** — `score = Σ 1/(k + rank)` по ранжированным спискам FTS и dense; k из
-   `MEMORY_SEARCH_RRF_K`. Добавляются важность, уверенность, свежесть и приоритет типа
-   (core → working → prospective → semantic → episodic). Свежесть не вытесняет важные
-   старые записи. Почти одинаковые результаты отсекаются по Jaccard > 0.92.
+   `MEMORY_SEARCH_RRF_K`. К RRF добавляются приоритет типа
+   (core → working → prospective → semantic → episodic), важность (×0.03),
+   уверенность (×0.015) и ограниченная свежесть (≤0.02, не вытесняет важные старые
+   записи). Core Memory всегда добавляется (до `MEMORY_CORE_MAX_ITEMS`), но не более
+   лимита. Почти одинаковые результаты отсекаются по Jaccard > 0.92.
 4. **Деградация** — без embedding-модели работает FTS5; при ошибке FTS — lexical fallback;
-   обычный чат продолжает работать при любом сбое поиска.
+   обычный чат продолжает работать при любом сбое поиска. `GET /memory/search` ограничивает
+   число результатов `MEMORY_SEARCH_MAX_RESULTS`.
 
 Кандидаты для поиска — все активные неистёкшие записи, включая извлечённые в предыдущих
 сессиях: память локальная и однопользовательская, поэтому новый разговор видит накопленные
@@ -126,11 +134,13 @@ FTS5 восстанавливается `fts_rebuild()` (перестраива�
 `POST /api/v1/memory/consolidations` ставит задачу в очередь; `POST .../run` выполняет
 синхронно. Планировщик запускает консолидацию после периода бездействия и периодически.
 
-Операции: слияние дубликатов (`supersedes`), повышение multi-source кандидатов до active,
-архивация устаревших working-записей, предложения Core Memory, обновление FTS и очередь
-эмбеддингов. Идемпотентность: `memory_consolidation_runs.input_signature` (хеш входных
-записей) + уникальные связи + проверка статусов. Повторный запуск не создаёт дубликаты
-и не переписывает историю.
+Операции: слияние дубликатов (`supersedes`) с переносом их источников к keeper,
+повышение multi-source кандидатов до active, архивация устаревших working-записей,
+предложения Core Memory, обновление FTS и очередь эмбеддингов. Идемпотентность:
+`memory_consolidation_runs.input_signature` (хеш входных записей) + уникальные связи +
+проверка статусов. Повторный запуск не создаёт дубликаты и не переписывает историю.
+Повторное извлечение того же факта из другой сессии теперь реально накапливает источники
+у keeper, поэтому `candidate → active` достижим без ручного редактирования.
 
 ## 6. Prospective Memory
 
@@ -172,7 +182,8 @@ lease с восстановлением после перезапуска, де�
 `MEMORY_EXTRACTION_MIN_CHARS`, `MEMORY_EXTRACTION_MAX_ITEMS`),
 `MEMORY_EMBEDDING_MODEL` (пусто = семантический поиск выключен), `MEMORY_EMBEDDING_DIMENSION`,
 `MEMORY_EMBEDDING_TIMEOUT`, `MEMORY_EMBEDDING_RETRY_DELAY` (задержка повтора задачи
-индексации при временной ошибке Ollama), `MEMORY_SEARCH_*`, `MEMORY_JOB_*`
+индексации при временной ошибке Ollama), `MEMORY_SEARCH_DENSE_MIN_SCORE`,
+`MEMORY_SEARCH_MAX_RESULTS`, `MEMORY_CORE_MAX_ITEMS`, `MEMORY_JOB_*`
 (`MEMORY_JOB_MAX_ATTEMPTS` теперь учитывается при постановке задач),
 `MEMORY_CONSOLIDATION_*`, `MEMORY_PROSPECTIVE_CHECK_INTERVAL`.
 Используется существующий `OLLAMA_BASE_URL`.

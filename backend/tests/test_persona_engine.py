@@ -842,7 +842,7 @@ async def test_memory_and_task_initiative_hints_are_safe(tmp_path: Path) -> None
                 "title": "Дедлайн проекта",
                 "content": "Закончить отчёт к пятнице",
                 "importance": 0.9,
-                "score": 0.8,
+                "score": 0.03,
             }
         ],
     )

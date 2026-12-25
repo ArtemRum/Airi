@@ -86,6 +86,9 @@ VOICE_NATURAL_DISFLUENCIES_ENABLED=true
 ```
 
 - `SPEECH_FILLERS_ENABLED=false` — только тишина и манера речи, без вставок.
+- `SPEECH_MAX_FILLERS_PER_RESPONSE` и `SPEECH_MIN_SEGMENTS_BETWEEN_FILLERS` оставлены
+  для совместимости конфигурации и сейчас не ограничивают число вставок: действует
+  правило «не более одного loop-filler на одну длинную паузу» между основными фразами.
 - `SPEECH_DELIVERY_INSTRUCTIONS_ENABLED=false` — зарезервированный флаг текстовой инструкции
   манеры. Текущие Qwen Base и Piper не получают `instruct`, поэтому на звук флаг пока не влияет;
   `delivery` продолжает выбирать паузу и тип вставки через Speech Behavior.

@@ -1,7 +1,7 @@
 """Потоковый TTS-провайдер для локального qwentts.cpp GGUF runtime."""
 
-from collections.abc import AsyncIterator
 import base64
+from collections.abc import AsyncIterator
 
 import httpx
 
@@ -19,7 +19,7 @@ class QwenTTSProvider:
         self._config = config
         self._client = client or httpx.AsyncClient(
             base_url=config.qwen_tts_service_url,
-            timeout=httpx.Timeout(config.qwen_tts_timeout, read=None),
+            timeout=httpx.Timeout(config.qwen_tts_timeout),
         )
         self._owns_client = client is None
 
@@ -130,7 +130,8 @@ class QwenTTSProvider:
         }:
             emotion = "neutral"
         volume = float(settings.get("volume", self._config.tts_volume))
-        profile_id = str(settings.get("voice_profile_id", settings.get("profile_id", "standard"))).strip() or "standard"
+        raw_profile = settings.get("voice_profile_id", settings.get("profile_id", "standard"))
+        profile_id = str(raw_profile).strip() or "standard"
         delivery = str(settings.get("delivery", "normal"))
         if delivery not in {"normal", "thoughtful", "hesitant", "warm", "excited", "calm"}:
             delivery = "normal"

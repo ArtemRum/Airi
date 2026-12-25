@@ -75,8 +75,18 @@ export function MemoryBrowser() {
 
   const create = async () => {
     if (!newContent.trim()) return
+    const creatable = new Set<MemoryCreatePayload['kind']>([
+      'short_term',
+      'working',
+      'episodic',
+      'semantic',
+      'procedural',
+      'prospective',
+      'core',
+    ])
+    const tab = store.tab as MemoryCreatePayload['kind']
     const payload: MemoryCreatePayload = {
-      kind: store.tab === 'overview' ? 'semantic' : (store.tab as MemoryCreatePayload['kind']),
+      kind: creatable.has(tab) ? tab : 'semantic',
       content: newContent.trim(),
       importance,
     }

@@ -320,6 +320,25 @@ async def test_dense_search_finds_reformulated_query(tmp_path: Path) -> None:
     await database.close()
 
 
+async def test_irrelevant_query_does_not_return_random_memories(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path, memory_embedding_enabled=True)
+    embeddings = SynonymEmbeddings()
+    database = Database(settings.database_url)
+    await database.init()
+    memory = MemoryService(database, settings, embeddings=embeddings)
+    item = await memory.create(
+        MemoryItemCreate(kind="semantic", content="Пользователь обожает борщ по выходным")
+    )
+    indexed = await memory.index_item(item.id)
+    assert indexed["indexed"] is True
+
+    noise = await memory.search("совершенно другая случайная тема", None, limit=10)
+    assert noise == []
+    relevant = await memory.search("какое любимое блюдо?", None, limit=10)
+    assert any(found.id == item.id for found in relevant)
+    await database.close()
+
+
 async def test_extracted_fact_is_indexed_and_reused_in_other_session(tmp_path: Path) -> None:
     payload = {
         "facts": [

@@ -239,6 +239,58 @@ def test_validation_rejects_unknown_options_and_schema_version(client: TestClien
     assert client.post("/api/v1/setup", json={"answers": extra}).status_code == 422
 
 
+def test_partial_role_or_emotion_does_not_reset_trait_baselines(client: TestClient) -> None:
+    assert client.post("/api/v1/setup", json={"answers": full_answers()}).status_code == 200
+    before = {
+        item["trait"]: item["baseline"]
+        for item in client.get("/api/v1/persona").json()["traits"]
+    }
+    # Частичный ответ только на роль/эмоции не должен пересчитывать характер
+    # от DEFAULT_BASELINES и затирать ручную настройку.
+    assert (
+        client.post(
+            "/api/v1/setup",
+            json={"answers": {"schema_version": 1, "role": {"primary": "smart_assistant"}}},
+        ).status_code
+        == 200
+    )
+    after_role = {
+        item["trait"]: item["baseline"]
+        for item in client.get("/api/v1/persona").json()["traits"]
+    }
+    assert after_role == before
+
+    assert (
+        client.post(
+            "/api/v1/setup",
+            json={"answers": {"schema_version": 1, "emotion": {"style": "restrained"}}},
+        ).status_code
+        == 200
+    )
+    after_emotion = {
+        item["trait"]: item["baseline"]
+        for item in client.get("/api/v1/persona").json()["traits"]
+    }
+    assert after_emotion == before
+
+
+def test_setup_free_text_is_stored_as_wish_not_in_system_persona(client: TestClient) -> None:
+    response = client.post("/api/v1/setup", json={"answers": full_answers()})
+    assert response.status_code == 200
+    preview = response.json()["preview"]
+    wish = full_answers()["personality"]["free_text"]
+    assert wish in preview["sections"]["character_wishes"][0]
+    assert wish not in client.get("/api/v1/profile").json()["persona"]
+    assert wish not in client.get("/api/v1/persona").json()["identity"]["self_description"]
+    # Свободное пожелание всё ещё влияет на характер детерминированными сигналами.
+    playfulness = next(
+        item
+        for item in client.get("/api/v1/persona").json()["traits"]
+        if item["trait"] == "playfulness"
+    )
+    assert playfulness["baseline"] > 0.5
+
+
 def test_partial_survey_preserves_existing_configuration(client: TestClient) -> None:
     client.post("/api/v1/setup", json={"answers": full_answers()})
     before = client.get("/api/v1/persona").json()

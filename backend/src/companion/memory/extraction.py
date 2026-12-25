@@ -73,7 +73,7 @@ class ExtractedFact(BaseModel):
 class ExtractionPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    facts: list[ExtractedFact] = Field(default_factory=list, max_length=10)
+    facts: list[ExtractedFact] = Field(default_factory=list, max_length=12)
     summary: str | None = Field(default=None, max_length=2000)
 
 

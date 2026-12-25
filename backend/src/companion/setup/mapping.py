@@ -141,41 +141,49 @@ def _join_labels(ids: list[str], labels: dict[str, str], limit: int = 3) -> str:
 def build_trait_baselines(
     answers: SetupAnswers, current_traits: dict[str, dict[str, Any]]
 ) -> dict[str, float]:
-    """Считает 8 baseline детерминированно; не трогает learned_adjustment."""
+    """Считает 8 baseline детерминированно; не трогает learned_adjustment.
+
+    Полный ответ на вопрос о характере задаёт baseline от DEFAULT_BASELINES.
+    Частичный ответ без выбранных качеств (например, только роль/эмоция или
+    свободный текст) не сбрасывает ручную настройку: свободный текст лишь
+    сдвигает текущие baseline детерминированными сигналами.
+    """
     personality = answers.personality
     role = answers.role
     emotion = answers.emotion
-    has_input = bool(
-        personality.selected
-        or personality.priority
-        or personality.free_text.strip()
-        or role.primary
-        or role.custom_description.strip()
-        or emotion.style
-    )
-    if not has_input:
-        return {}
 
-    values = dict(DEFAULT_BASELINES)
-    priority = set(personality.priority)
-
-    def apply(effects: dict[str, float], weight: float = 1.0) -> None:
+    def apply(
+        values: dict[str, float], effects: dict[str, float], weight: float = 1.0
+    ) -> None:
         for trait, delta in effects.items():
             if trait in values:
                 values[trait] += delta * weight
 
-    if role.primary:
-        apply(ROLE_EFFECTS.get(role.primary, {}))
-    for trait_id in personality.selected:
-        apply(TRAIT_EFFECTS.get(trait_id, {}), weight=1.5 if trait_id in priority else 1.0)
-
-    description = personality.free_text.lower()
-    for phrases, effects in FREE_TEXT_TRAIT_SIGNALS:
-        if any(phrase in description for phrase in phrases):
-            apply(effects)
-
-    if emotion.style:
-        values["expressiveness"] += EMOTION_EXPRESSIVENESS.get(emotion.style, 0.0)
+    if personality.selected:
+        values = dict(DEFAULT_BASELINES)
+        priority = set(personality.priority)
+        if role.primary:
+            apply(values, ROLE_EFFECTS.get(role.primary, {}))
+        for trait_id in personality.selected:
+            weight = 1.5 if trait_id in priority else 1.0
+            apply(values, TRAIT_EFFECTS.get(trait_id, {}), weight=weight)
+        description = personality.free_text.lower()
+        for phrases, effects in FREE_TEXT_TRAIT_SIGNALS:
+            if any(phrase in description for phrase in phrases):
+                apply(values, effects)
+        if emotion.style:
+            values["expressiveness"] += EMOTION_EXPRESSIVENESS.get(emotion.style, 0.0)
+    else:
+        if not personality.free_text.strip():
+            return {}
+        values = {
+            trait: float(current_traits.get(trait, {}).get("baseline", DEFAULT_BASELINES[trait]))
+            for trait in TRAITS
+        }
+        description = personality.free_text.lower()
+        for phrases, effects in FREE_TEXT_TRAIT_SIGNALS:
+            if any(phrase in description for phrase in phrases):
+                apply(values, effects)
 
     # Ограничения совместимости: крайние значения не вытесняют друг друга полностью.
     if values["warmth"] >= 0.85 and values["directness"] >= 0.85:
@@ -274,10 +282,10 @@ def build_identity_values(
     traits = _join_labels(answers.personality.selected, TRAIT_LABELS)
     if traits:
         parts.append(f"Характер: {traits}.")
-    user_desc = safe_text(answers.personality.free_text, 400)
-    if user_desc:
-        parts.append(f"Пожелания пользователя о характере: {user_desc}")
-    if parts:
+    # Свободное описание — пользовательское пожелание, а не системная инструкция:
+    # сохраняется в setup_state/предпросмотре и влияет на черты только через
+    # детерминированные сигналы, не попадая в profile.persona.
+    if parts and (role_text or answers.personality.selected):
         result["self_description"] = " ".join(parts)[:4000]
 
     # Добавляем только явные ограничения, не удаляя базовые ценности и границы.
@@ -481,6 +489,12 @@ def build_plan(answers: SetupAnswers, current: dict[str, Any]) -> SetupPlan:
             "Свободное описание сохранено как пожелание пользователя; "
             "оно не записано напрямую в системные правила или черты характера."
         )
+    character_wish = safe_text(answers.personality.free_text, 400)
+    if character_wish:
+        plan.warnings.append(
+            "Пожелание о характере сохранено как пользовательский ввод; "
+            "в Identity и системные правила оно напрямую не записывается."
+        )
 
     plan.intro = build_intro(answers, desired)
 
@@ -516,6 +530,7 @@ def build_plan(answers: SetupAnswers, current: dict[str, Any]) -> SetupPlan:
         "memory": memory_lines,
         "capabilities": [f"{item['name']} — {item['status_label']}" for item in desired],
         "boundaries": boundary_lines,
+        "character_wishes": [character_wish] if character_wish else [],
         "free_description": [free_description] if free_description else [],
     }
     plan.changes = {
@@ -526,6 +541,7 @@ def build_plan(answers: SetupAnswers, current: dict[str, Any]) -> SetupPlan:
         },
         "traits": [TRAITS[name][0] for name in plan.trait_baselines if name in TRAITS],
         "communication_preferences": preferences,
+        "character_wishes": character_wish,
         "affect_dynamics": {
             key.removeprefix("affect_"): value
             for key, value in plan.settings_values.items()

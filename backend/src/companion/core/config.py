@@ -115,6 +115,7 @@ class Settings(BaseSettings):
     memory_embedding_retry_delay: float = 30.0
     memory_search_fts_limit: int = 10
     memory_search_dense_limit: int = 10
+    memory_search_dense_min_score: float = 0.5
     memory_search_rrf_k: int = 60
     memory_search_max_results: int = 15
 

@@ -185,6 +185,46 @@ class MemoryRepository:
             )
             return list(result.scalars().all())
 
+    async def copy_sources(self, source_item_id: uuid.UUID, target_item_id: uuid.UUID) -> int:
+        """Переносит уникальные источники между записями (для консолидации дублей)."""
+        if source_item_id == target_item_id:
+            return 0
+        async with self._db.session() as session:
+            source_rows = list(
+                (
+                    await session.scalars(
+                        select(MemorySource).where(MemorySource.memory_item_id == source_item_id)
+                    )
+                ).all()
+            )
+            target_rows = list(
+                (
+                    await session.scalars(
+                        select(MemorySource).where(MemorySource.memory_item_id == target_item_id)
+                    )
+                ).all()
+            )
+            existing = {
+                (row.source_type, row.source_id, row.evidence_type) for row in target_rows
+            }
+            added = 0
+            for row in source_rows:
+                key = (row.source_type, row.source_id, row.evidence_type)
+                if key in existing:
+                    continue
+                session.add(
+                    MemorySource(
+                        memory_item_id=target_item_id,
+                        source_type=row.source_type,
+                        source_id=row.source_id,
+                        source_excerpt=row.source_excerpt,
+                        evidence_type=row.evidence_type,
+                    )
+                )
+                existing.add(key)
+                added += 1
+            return added
+
     async def add_relation(
         self,
         item_id: uuid.UUID,

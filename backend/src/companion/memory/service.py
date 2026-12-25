@@ -296,7 +296,13 @@ class MemoryService:
     async def search(
         self, query: str, session_id: uuid.UUID | None, limit: int = 20
     ) -> list[MemoryContextItem]:
-        return await self._retriever.retrieve(query=query, session_id=session_id, limit=limit)
+        capped = min(
+            max(1, limit),
+            max(1, self._settings.memory_search_max_results),
+        )
+        return await self._retriever.retrieve(
+            query=query, session_id=session_id, limit=capped
+        )
 
     # --- Завершённые ходы и извлечение ------------------------------------
 

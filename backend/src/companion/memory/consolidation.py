@@ -108,6 +108,9 @@ class Consolidator:
             for duplicate in group[1:]:
                 if duplicate.status == "superseded":
                     continue
+                # Источники дубля сохраняем у keeper: повторные подтверждения из
+                # разных сессий должны позволять поднять candidate до active.
+                await self._repository.copy_sources(duplicate.id, keeper.id)
                 await self._repository.update(duplicate.id, {"status": "superseded"})
                 await self._store.fts_delete(duplicate.id)
                 try:
