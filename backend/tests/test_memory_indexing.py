@@ -355,6 +355,7 @@ async def test_extracted_fact_is_indexed_and_reused_in_other_session(tmp_path: P
     assert await memory.process_turn(request_id, "fake-model:latest") == {
         "episode": True,
         "facts": 1,
+        "extraction": "ok",
     }
 
     store = MemoryStore(database)

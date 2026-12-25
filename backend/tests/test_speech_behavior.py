@@ -649,7 +649,7 @@ def test_default_filler_catalog_contains_only_context_free_vocal_loops() -> None
     phrases = read_filler_phrases(DEFAULT_PHRASES_FILE)
     assert set(phrases) == {"thinking_murmur_loop", "hesitation_vocal_loop"}
     assert all(phrase.mode == "loop" for phrase in phrases.values())
-    assert {phrase.text for phrase in phrases.values()} == {"Hmm.", "Uh."}
+    assert {phrase.text for phrase in phrases.values()} == {"Hmmmm.", "Uuh."}
 
 
 def test_semantic_prerecorded_clauses_are_rejected(tmp_path: Path) -> None:

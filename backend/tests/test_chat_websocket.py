@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from companion.core.config import Settings
 from companion.llm.protocol import OllamaUnavailableError
 from companion.main import create_app
+from companion.voice.services.emotion import SYSTEM_EMOTION_INSTRUCTION
 from tests.fakes import FakeProvider
 
 
@@ -14,6 +15,14 @@ def new_session(client: TestClient) -> str:
     response = client.post("/api/v1/sessions")
     assert response.status_code == 201
     return response.json()["id"]
+
+
+def receive_for_request(websocket, request_id: str) -> dict:
+    """Возвращает следующее событие операции, пропуская фоновые memory.*/persona.*."""
+    while True:
+        event = websocket.receive_json()
+        if event.get("request_id") == request_id:
+            return event
 
 
 def test_full_streaming_sequence(client: TestClient, provider: FakeProvider) -> None:
@@ -31,11 +40,10 @@ def test_full_streaming_sequence(client: TestClient, provider: FakeProvider) -> 
             }
         )
 
-        started = websocket.receive_json()
+        started = receive_for_request(websocket, request_id)
         deltas = []
         while True:
-            event = websocket.receive_json()
-            assert event["request_id"] == request_id
+            event = receive_for_request(websocket, request_id)
             if event["type"] == "chat.delta":
                 deltas.append(event)
             elif event["type"] == "chat.completed":
@@ -61,7 +69,7 @@ def test_full_streaming_sequence(client: TestClient, provider: FakeProvider) -> 
     assert provider.calls[0]["model"] == "fake-model:latest"
     assert provider.calls[0]["messages"][0] == {
         "role": "system",
-        "content": "Ты — тестовый компаньон.",
+        "content": f"Ты — тестовый компаньон.\n\n{SYSTEM_EMOTION_INSTRUCTION}",
     }
     assert provider.calls[0]["messages"][-1] == {"role": "user", "content": "Привет!"}
 
@@ -106,7 +114,7 @@ def test_provider_error_keeps_user_message(settings: Settings) -> None:
             )
             events = []
             while True:
-                event = websocket.receive_json()
+                event = receive_for_request(websocket, request_id)
                 events.append(event)
                 if event["type"] in ("chat.completed", "chat.error"):
                     break

@@ -4,6 +4,7 @@
 пустой результат: выдуманные воспоминания никогда не попадают в БД.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -14,6 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from companion.llm.protocol import LLMProvider
 
 logger = logging.getLogger(__name__)
+
+
+class MemoryExtractionError(RuntimeError):
+    """LLM не смогла извлечь факты: ход должен быть повторён, а не скрыт как пустой."""
 
 FactCategory = Literal[
     "episodic", "semantic", "procedural", "prospective", "working", "core_suggestion"
@@ -31,7 +36,7 @@ SYSTEM_PROMPT = """Ты — модуль извлечения памяти ло�
 
 Правила:
 - Извлекай только то, что явно сказано пользователем или подтверждено ходом разговора.
-- Не выдумывай факты, не делай выводов из гипотетических сценариев иQuestions.
+- Не выдумывай факты, не делай выводов из гипотетических сценариев и вопросов.
 - Различай постоянные характеристики (semantic) и временное состояние (working).
 - Не делай устойчивого вывода по одной случайной реплике: для неподтверждённого
   факта ставь confidence <= 0.6 и status="candidate".
@@ -73,8 +78,9 @@ class ExtractionPayload(BaseModel):
 
 
 class FactExtractor:
-    def __init__(self, provider: LLMProvider) -> None:
+    def __init__(self, provider: LLMProvider, *, timeout: float | None = None) -> None:
         self._provider = provider
+        self._timeout = timeout
 
     @staticmethod
     def detect_explicit(text: str) -> str | None:
@@ -104,16 +110,22 @@ class FactExtractor:
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": prompt},
         ]
-        try:
+
+        async def _collect() -> str:
             chunks: list[str] = []
             async for token in self._provider.stream_chat(messages, model):
                 chunks.append(token)
-            raw = "".join(chunks).strip()
+            return "".join(chunks).strip()
+
+        try:
+            if self._timeout is not None:
+                raw = await asyncio.wait_for(_collect(), timeout=self._timeout)
+            else:
+                raw = await _collect()
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw)
             start, end = raw.find("{"), raw.rfind("}")
             if start < 0 or end <= start:
-                logger.warning("Извлечение вернуло не JSON, пропускаем ход")
-                return ExtractionPayload()
+                raise MemoryExtractionError("Извлечение вернуло не JSON")
             data: Any = json.loads(raw[start : end + 1])
             payload = ExtractionPayload.model_validate(data)
             # Пароли и ключи не сохраняем даже если модель их вернула.
@@ -121,9 +133,14 @@ class FactExtractor:
                 summary=payload.summary,
                 facts=[fact for fact in payload.facts if not self._looks_secret(fact)],
             )
-        except Exception:
-            logger.warning("Ошибка извлечения памяти, ход пропущен", exc_info=True)
-            return ExtractionPayload()
+        except MemoryExtractionError:
+            logger.warning("Ошибка извлечения памяти, ход будет повторён", exc_info=True)
+            raise
+        except Exception as exc:
+            logger.warning("Ошибка извлечения памяти, ход будет повторён", exc_info=True)
+            raise MemoryExtractionError(
+                f"Не удалось извлечь факты: {type(exc).__name__}: {exc}"
+            ) from exc
 
     @staticmethod
     def _looks_secret(fact: ExtractedFact) -> bool:

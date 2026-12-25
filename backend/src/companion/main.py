@@ -108,7 +108,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
 
     job_runner = JobRunner(
-        MemoryStore(database),
+        MemoryStore(database, max_attempts=settings.memory_job_max_attempts),
         settings,
         {
             "extract_turn": lambda payload: memory_service.process_turn(

@@ -28,8 +28,9 @@ from companion.memory.models import (
 
 
 class MemoryStore:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, max_attempts: int = 3) -> None:
         self._db = db
+        self._max_attempts = max(1, int(max_attempts))
 
     # --- Завершённые ходы --------------------------------------------------
 
@@ -115,7 +116,7 @@ class MemoryStore:
                 kind=kind,
                 payload_json=body,
                 run_after=run_after or utcnow(),
-                max_attempts=3,
+                max_attempts=self._max_attempts,
             )
             session.add(job)
             await session.flush()

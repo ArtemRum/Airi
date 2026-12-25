@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from companion.core.config import Settings
 from companion.main import create_app
-from companion.voice.errors import TTSSynthesisError
+from companion.voice.errors import QwenTTSServiceError, TTSSynthesisError
 from companion.voice.manager import VoiceManager
 from tests.fakes import FakeProvider, FakeTTS
 
@@ -41,16 +41,45 @@ def send_voice(ws, session_id: str, content: str = "Привет! Как дел�
     return request_id
 
 
-def read_until_completed(ws):
+def _receive_until(
+    ws,
+    stop_types: set[str],
+    *,
+    auto_ack: bool = False,
+    request_id: str | None = None,
+):
+    """Читает WS-события до stop_types, при необходимости подтверждая основные сегменты."""
     events = []
     audio = []
+    filler_ids: set[str] = set()
     while True:
         event = ws.receive_json()
+        if request_id is not None and event.get("request_id") != request_id:
+            # Фоновые события persona.*/memory.* не входят в поток операции.
+            continue
         events.append(event)
-        if event["type"] == "voice.audio_segment":
+        if event["type"] == "voice.segment.started":
+            if event["payload"].get("filler"):
+                filler_ids.add(event["payload"]["segment_id"])
+        elif event["type"] == "voice.audio_segment":
             audio.append(ws.receive_bytes())
-        if event["type"] in ("chat.completed", "chat.error", "chat.interrupted"):
+            segment_id = event["payload"]["segment_id"]
+            if auto_ack and request_id and segment_id not in filler_ids:
+                ws.send_json(
+                    {
+                        "type": "voice.playback.ack",
+                        "request_id": request_id,
+                        "payload": {"segment_id": segment_id},
+                    }
+                )
+        if event["type"] in stop_types:
             return events, audio
+
+
+def read_until_playback_finished(ws, request_id: str):
+    return _receive_until(
+        ws, {"voice.playback.finished"}, auto_ack=True, request_id=request_id
+    )
 
 
 def segment_ids(events) -> list[str]:
@@ -58,6 +87,7 @@ def segment_ids(events) -> list[str]:
         event["payload"]["segment_id"]
         for event in events
         if event["type"] == "voice.segment.started"
+        and not event["payload"].get("filler")
     ]
 
 
@@ -68,7 +98,7 @@ def test_full_voice_sequence_and_ack(settings: Settings) -> None:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
             request_id = send_voice(ws, session_id)
-            events, audio = read_until_completed(ws)
+            events, audio = read_until_playback_finished(ws, request_id)
 
             types = [event["type"] for event in events]
             assert types[0] == "chat.started"
@@ -77,24 +107,12 @@ def test_full_voice_sequence_and_ack(settings: Settings) -> None:
             assert types.count("voice.audio_segment") == 2
             assert types.count("voice.segment.end") == 2
             assert "chat.completed" in types
+            assert "voice.playback.finished" in types
             assert all(event["request_id"] == request_id for event in events)
             assert len(audio) == 2
             # Два внутренних TTS-фрагмента собраны в один бинарный блок на фразу.
             assert all(len(packet) > 0 for packet in audio)
             assert tts.calls == ["Привет!", "Как дела?"]
-
-            for segment_id in segment_ids(events):
-                ws.send_json(
-                    {
-                        "type": "voice.playback.ack",
-                        "request_id": request_id,
-                        "payload": {"segment_id": segment_id},
-                    }
-                )
-            while True:
-                event = ws.receive_json()
-                if event["type"] == "voice.playback.finished":
-                    break
 
         messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()
         assert [item["status"] for item in messages] == ["completed", "completed"]
@@ -109,19 +127,44 @@ def test_interrupt_after_one_segment(settings: Settings) -> None:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
             request_id = send_voice(ws, session_id)
-            events, _ = read_until_completed(ws)
-            ids = segment_ids(events)
-            assert len(ids) == 2
+            main_ids: list[str] = []
+            filler_ids: set[str] = set()
+            first_acked = False
+            while True:
+                event = ws.receive_json()
+                if event.get("request_id") != request_id:
+                    continue
+                if event["type"] == "voice.segment.started":
+                    if event["payload"].get("filler"):
+                        filler_ids.add(event["payload"]["segment_id"])
+                    else:
+                        main_ids.append(event["payload"]["segment_id"])
+                elif event["type"] == "voice.audio_segment":
+                    ws.receive_bytes()
+                    sid = event["payload"]["segment_id"]
+                    if not first_acked and sid not in filler_ids:
+                        ws.send_json(
+                            {
+                                "type": "voice.playback.ack",
+                                "request_id": request_id,
+                                "payload": {"segment_id": sid},
+                            }
+                        )
+                        first_acked = True
+                if first_acked and len(main_ids) >= 2:
+                    break
 
-            ws.send_json(
-                {
-                    "type": "voice.playback.ack",
-                    "request_id": request_id,
-                    "payload": {"segment_id": ids[0]},
-                }
-            )
+            assert len(main_ids) == 2
             ws.send_json({"type": "chat.interrupt", "request_id": request_id})
-            interrupted = ws.receive_json()
+            while True:
+                interrupted = ws.receive_json()
+                if interrupted.get("request_id") != request_id:
+                    continue
+                if interrupted["type"] == "voice.audio_segment":
+                    ws.receive_bytes()
+                    continue
+                if interrupted["type"] == "chat.interrupted":
+                    break
 
             # повторная команда идемпотентна
             ws.send_json({"type": "chat.interrupt", "request_id": request_id})
@@ -141,9 +184,17 @@ def test_interrupt_before_any_ack(settings: Settings) -> None:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
             request_id = send_voice(ws, session_id)
-            read_until_completed(ws)
+            _receive_until(ws, {"chat.completed"}, request_id=request_id)
             ws.send_json({"type": "chat.interrupt", "request_id": request_id})
-            event = ws.receive_json()
+            while True:
+                event = ws.receive_json()
+                if event.get("request_id") != request_id:
+                    continue
+                if event["type"] == "voice.audio_segment":
+                    ws.receive_bytes()
+                    continue
+                if event["type"] == "chat.interrupted":
+                    break
 
         assert event["type"] == "chat.interrupted"
         assert event["payload"]["spoken_text"] == ""
@@ -160,8 +211,8 @@ def test_tts_error_skips_failed_segment_without_breaking_response(settings: Sett
     with TestClient(voice_client(settings, provider, tts)) as client:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
-            send_voice(ws, session_id)
-            events, _ = read_until_completed(ws)
+            request_id = send_voice(ws, session_id)
+            events, _ = read_until_playback_finished(ws, request_id)
             assert not any(event["type"] == "chat.error" for event in events)
             assert any(event["type"] == "chat.completed" for event in events)
 
@@ -226,7 +277,7 @@ def test_tts_failure_releases_connection_for_next_message(
     settings: Settings,
 ) -> None:
     provider = FakeProvider(tokens=["Привет!"])
-    tts = FakeTTS(error=TTSSynthesisError("синтез недоступен"))
+    tts = FakeTTS(error=QwenTTSServiceError("TTS-сервис недоступен"))
 
     with TestClient(voice_client(settings, provider, tts)) as client:
         session_id = new_session(client)
@@ -234,16 +285,19 @@ def test_tts_failure_releases_connection_for_next_message(
         with client.websocket_connect("/api/v1/ws") as ws:
             first_request_id = send_voice(ws, session_id)
 
+            terminal_event = None
             while True:
                 event = ws.receive_json()
-
-                if (
-                    event["request_id"] == first_request_id
-                    and event["type"] in ("chat.completed", "chat.error")
-                ):
+                if event.get("request_id") != first_request_id:
+                    continue
+                if event["type"] == "voice.audio_segment":
+                    ws.receive_bytes()
+                    continue
+                if event["type"] == "chat.error":
                     terminal_event = event
                     break
 
+            assert terminal_event is not None
             assert terminal_event["type"] == "chat.error"
 
             second_request_id = str(uuid.uuid4())
@@ -297,24 +351,18 @@ def test_tts_failure_releases_connection_for_next_message(
             assert messages[1]["content"] == ""
 
 
-def test_voice_mode_asks_llm_for_contextual_disfluencies_and_keeps_them_in_text(settings: Settings) -> None:
+def test_voice_mode_asks_llm_for_contextual_disfluencies_and_keeps_them_in_text(
+    settings: Settings,
+) -> None:
     provider = FakeProvider(tokens=["Нуу... ", "я бы здесь начала с причины."])
     tts = FakeTTS(chunks_per_segment=1)
     with TestClient(voice_client(settings, provider, tts)) as client:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
             request_id = send_voice(ws, session_id)
-            events, _audio = read_until_completed(ws)
+            events, _audio = read_until_playback_finished(ws, request_id)
             completed = next(event for event in events if event["type"] == "chat.completed")
             assert completed["payload"]["content"] == "Нуу... я бы здесь начала с причины."
-            for segment_id in segment_ids(events):
-                ws.send_json({
-                    "type": "voice.playback.ack",
-                    "request_id": request_id,
-                    "payload": {"segment_id": segment_id},
-                })
-            while ws.receive_json()["type"] != "voice.playback.finished":
-                pass
 
     system_prompt = provider.calls[0]["messages"][0]["content"]
     assert "разговорные заминки" in system_prompt
@@ -330,14 +378,6 @@ def test_voice_disfluencies_can_be_disabled(settings: Settings) -> None:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
             request_id = send_voice(ws, session_id)
-            events, _audio = read_until_completed(ws)
-            for segment_id in segment_ids(events):
-                ws.send_json({
-                    "type": "voice.playback.ack",
-                    "request_id": request_id,
-                    "payload": {"segment_id": segment_id},
-                })
-            while ws.receive_json()["type"] != "voice.playback.finished":
-                pass
+            read_until_playback_finished(ws, request_id)
     system_prompt = provider.calls[0]["messages"][0]["content"]
     assert "разговорные заминки" not in system_prompt

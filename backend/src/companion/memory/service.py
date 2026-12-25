@@ -90,10 +90,14 @@ class MemoryService:
         self._db = db
         self._settings = settings
         self._repository = MemoryRepository(db)
-        self._store = MemoryStore(db)
+        self._store = MemoryStore(db, max_attempts=settings.memory_job_max_attempts)
         self._bus = bus or MemoryEventBus()
         self._embeddings = embeddings
-        self._extractor = FactExtractor(provider) if provider is not None else None
+        self._extractor = (
+            FactExtractor(provider, timeout=settings.memory_extraction_timeout)
+            if provider is not None
+            else None
+        )
         self._retriever = retriever or HybridRetriever(
             self._repository, self._store, settings, embeddings
         )
@@ -309,7 +313,7 @@ class MemoryService:
         model: str | None = None,
     ) -> None:
         """Быстрая запись хода + постановка извлечения в фоновую очередь."""
-        if not self._settings.memory_enabled:
+        if not self._settings.memory_enabled or not self._settings.memory_capture_enabled:
             return
         user, assistant = user_content.strip(), assistant_content.strip()
         if not user or not assistant:
@@ -343,27 +347,32 @@ class MemoryService:
         try:
             created = await self._create_episode(turn)
             extracted = 0
+            extraction_status = "disabled"
             explicit_action = (
                 FactExtractor.detect_explicit(turn.user_content)
                 if self._extractor is not None
                 else None
             )
-            if (
-                self._extractor is not None
-                and self._settings.memory_extraction_enabled
-                and len(turn.user_content) >= self._settings.memory_extraction_min_chars
-            ):
-                payload = await self._extractor.extract(
-                    user_content=turn.user_content,
-                    assistant_content=turn.assistant_content,
-                    model=model or self._settings.memory_extraction_model,
-                    explicit_action=explicit_action,
-                )
-                for fact in payload.facts[: self._settings.memory_extraction_max_items]:
-                    if await self._apply_fact(fact, turn, explicit_action):
-                        extracted += 1
+            if self._extractor is not None and self._settings.memory_extraction_enabled:
+                if len(turn.user_content) < self._settings.memory_extraction_min_chars:
+                    extraction_status = "skipped_short"
+                else:
+                    payload = await self._extractor.extract(
+                        user_content=turn.user_content,
+                        assistant_content=turn.assistant_content,
+                        model=model or self._settings.memory_extraction_model,
+                        explicit_action=explicit_action,
+                    )
+                    extraction_status = "ok"
+                    for fact in payload.facts[: self._settings.memory_extraction_max_items]:
+                        if await self._apply_fact(fact, turn, explicit_action):
+                            extracted += 1
             await self._store.mark_turn(turn_id, "processed")
-            return {"episode": created is not None, "facts": extracted}
+            return {
+                "episode": created is not None,
+                "facts": extracted,
+                "extraction": extraction_status,
+            }
         except Exception as exc:
             await self._store.mark_turn(turn_id, "failed")
             logger.warning("Не удалось обработать ход %s: %s", turn_id, exc)

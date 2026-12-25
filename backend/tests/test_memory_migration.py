@@ -58,7 +58,7 @@ async def test_fresh_database_gets_all_tables(tmp_path: Path) -> None:
     database = Database(f"sqlite+aiosqlite:///{path}")
     await database.init()
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0004_persona_engine"
+    assert version(path) == "0005_setup_wizard"
     await database.close()
 
 
@@ -78,7 +78,7 @@ async def test_legacy_database_is_stamped_without_data_loss(tmp_path: Path) -> N
     upgraded = Database(url)
     await upgraded.init()
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0004_persona_engine"
+    assert version(path) == "0005_setup_wizard"
     assert await SessionRepository(upgraded).get(session_id) is not None
     await upgraded.close()
 
@@ -118,7 +118,7 @@ async def test_downgrade_and_upgrade_keep_application_tables(tmp_path: Path) -> 
 
     command.upgrade(_config(url), "head")
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0004_persona_engine"
+    assert version(path) == "0005_setup_wizard"
 
 
 def test_unsupported_dialect_is_rejected() -> None:

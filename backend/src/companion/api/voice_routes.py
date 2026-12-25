@@ -13,8 +13,8 @@ from companion.voice.manager import VoiceManager
 from companion.voice.schemas import (
     TranscriptionResponse,
     VoiceComponentStatus,
-    VoicePreviewRequest,
     VoiceDesignPreviewRequest,
+    VoicePreviewRequest,
     VoiceProfileCreatedResponse,
     VoiceStatusResponse,
 )
@@ -56,13 +56,19 @@ async def voice_profiles(manager: VoiceManager = Depends(get_voice_manager)) -> 
 async def voice_status(manager: VoiceManager = Depends(get_voice_manager)) -> VoiceStatusResponse:
     stt_available = manager.stt is not None and await manager.stt.health_check()
     tts_available = manager.tts is not None and await manager.tts.health_check()
+    stt_detail = manager.stt_error
+    if manager.stt is not None and not stt_available and not stt_detail:
+        stt_detail = "Локальный STT не прошёл проверку доступности."
+    tts_detail = manager.tts_error
+    if manager.tts is not None and not tts_available and not tts_detail:
+        tts_detail = "Локальный TTS не прошёл проверку доступности."
     return VoiceStatusResponse(
         enabled=manager.config.enabled,
         stt=VoiceComponentStatus(
             available=stt_available,
             provider=manager.config.stt_provider,
             model=str(manager.config.stt_model_dir) if manager.stt_ready else None,
-            detail=manager.stt_error,
+            detail=stt_detail,
         ),
         tts=VoiceComponentStatus(
             available=tts_available,
@@ -72,7 +78,7 @@ async def voice_status(manager: VoiceManager = Depends(get_voice_manager)) -> Vo
                 if tts_available
                 else None
             ),
-            detail=manager.tts_error,
+            detail=tts_detail,
         ),
         max_recording_seconds=manager.config.max_recording_seconds,
         max_upload_mb=manager.config.max_upload_bytes // (1024 * 1024),
@@ -140,7 +146,9 @@ async def preview_voice_design(
     try:
         chunk = await manager.tts.design_voice(payload.text, payload.instruct)  # type: ignore[attr-defined]
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Не удалось создать образец голоса: {exc}") from exc
+        raise HTTPException(
+            status_code=502, detail=f"Не удалось создать образец голоса: {exc}"
+        ) from exc
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as wav:
         wav.setnchannels(1)
@@ -179,7 +187,9 @@ async def create_voice_profile(
             reference_wav=reference_wav,
         )
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Не удалось сохранить голосовой профиль: {exc}") from exc
+        raise HTTPException(
+            status_code=502, detail=f"Не удалось сохранить голосовой профиль: {exc}"
+        ) from exc
     return VoiceProfileCreatedResponse(
         id=created["id"],
         name=created["name"],

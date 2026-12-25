@@ -25,7 +25,6 @@ from companion.persona.protocol import TurnContext, TurnObservation
 from companion.persona.service import PersonaService
 from companion.schemas.chat import ChatSendRequest
 from companion.schemas.events import (
-    ChatCompleted,
     ChatError,
     ChatErrorPayload,
     ChatInterrupted,
@@ -214,22 +213,17 @@ class ActiveOperation:
             response_mode=response_mode,
             voice=self._voice,
         )
-        completed_event: ChatCompleted | None = None
         try:
             async for event in events:
                 if isinstance(event, ChatStarted):
                     self._assistant_id = event.payload.assistant_message_id
                     self._user_id = event.payload.user_message_id
-                if isinstance(event, ChatCompleted) and self._voice is not None:
-                    # LLM уже закончила, но все голосовые события должны уйти первыми
-                    completed_event = event
-                    continue
+                # chat.completed означает только окончание генерации LLM и не ждёт
+                # ACK/воспроизведения: voice.playback.finished придёт после ACK.
                 await self._writer.event(event)
 
             if self._voice is not None:
                 await self._voice.finish_generation()
-                if completed_event is not None:
-                    await self._writer.event(completed_event)
                 if not self.interrupted:
                     await self._voice.wait_completion()
                 if not self.interrupted and self._assistant_id is not None:
@@ -364,8 +358,10 @@ class ActiveOperation:
 
     async def _finalize_interrupted(self) -> None:
         if self._assistant_id is not None:
-            spoken = self._voice.spoken_text if self._voice else ""
-            await self._messages.set_status(self._assistant_id, "interrupted", spoken)
+            # В текстовом режиме частичный ответ уже сохранён ChatService при отмене;
+            # не затираем его пустой строкой.
+            content = self._voice.spoken_text if self._voice is not None else None
+            await self._messages.set_status(self._assistant_id, "interrupted", content)
 
 
 @router.websocket("/ws")

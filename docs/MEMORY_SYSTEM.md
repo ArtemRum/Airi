@@ -51,7 +51,14 @@ chat.send (текст или голос)
 - Вопросы, гипотезы и творческие тексты не превращаются в факты; одноразовые реплики
   получают `status="candidate"` и низкую уверенность.
 - Секреты (токены, пароли, API-ключи) отбрасываются даже если модель их вернула.
-- Недоступность LLM: сохраняется только факт завершённого разговора (эпизод).
+- Недоступность LLM, таймаут (`MEMORY_EXTRACTION_TIMEOUT`), невалидный JSON или ошибка
+  Pydantic не скрываются как `completed` с `facts: 0`: `extract_turn` завершается
+  ошибкой, ход получает статус `failed`, задача повторяется с задержкой
+  `MEMORY_EXTRACTION_RETRY_DELAY` до `MEMORY_JOB_MAX_ATTEMPTS`, а причина остаётся в
+  `last_error`/`result_json` (`extraction: ok | skipped_short | disabled`). Эпизод
+  сохраняется всегда и при повторной попытке дедуплицируется. Валидный ответ
+  `{"facts": []}` считается успешным извлечением с нулём фактов.
+- `MEMORY_CAPTURE_ENABLED=false` отключает автоматическую запись ходов (`record_turn`).
 
 ## 4. Поиск
 
@@ -140,7 +147,10 @@ lease с восстановлением после перезапуска, де�
 `embed_item`, `consolidate`, `prospective_check`. Тяжёлая работа не блокирует ChatService.
 Для `embed_item` дедупликация включает также `completed` и `failed` (ключ с `text_hash`);
 для остальных видов задач семантика не изменена. Временные ошибки embedding возвращают
-задачу в `queued` с задержкой, постоянные — в `failed`.
+задачу в `queued` с задержкой, постоянные — в `failed`. `extract_turn` при ошибке LLM/JSON
+повторяется с `MEMORY_EXTRACTION_RETRY_DELAY`; `max_attempts` берётся из
+`MEMORY_JOB_MAX_ATTEMPTS`. Плановый `consolidate` ставится только при наличии завершённых
+ходов и после периода бездействия, а не сразу при пустом старте.
 
 ## 8. Безопасность и аудит
 
@@ -156,11 +166,16 @@ lease с восстановлением после перезапуска, де�
 
 ## 9. Настройки (только через Settings/.env)
 
-`MEMORY_ENABLED`, `MEMORY_CONTEXT_*`, `MEMORY_CAPTURE_*`, `MEMORY_EXTRACTION_*`,
+`MEMORY_ENABLED`, `MEMORY_CONTEXT_*`, `MEMORY_CAPTURE_*` (`MEMORY_CAPTURE_ENABLED`,
+`MEMORY_CAPTURE_MIN_CHARS`), `MEMORY_EXTRACTION_*` (`MEMORY_EXTRACTION_ENABLED`,
+`MEMORY_EXTRACTION_MODEL`, `MEMORY_EXTRACTION_TIMEOUT`, `MEMORY_EXTRACTION_RETRY_DELAY`,
+`MEMORY_EXTRACTION_MIN_CHARS`, `MEMORY_EXTRACTION_MAX_ITEMS`),
 `MEMORY_EMBEDDING_MODEL` (пусто = семантический поиск выключен), `MEMORY_EMBEDDING_DIMENSION`,
 `MEMORY_EMBEDDING_TIMEOUT`, `MEMORY_EMBEDDING_RETRY_DELAY` (задержка повтора задачи
-индексации при временной ошибке Ollama), `MEMORY_SEARCH_*`, `MEMORY_JOB_*`, `MEMORY_CONSOLIDATION_*`,
-`MEMORY_PROSPECTIVE_CHECK_INTERVAL`. Используется существующий `OLLAMA_BASE_URL`.
+индексации при временной ошибке Ollama), `MEMORY_SEARCH_*`, `MEMORY_JOB_*`
+(`MEMORY_JOB_MAX_ATTEMPTS` теперь учитывается при постановке задач),
+`MEMORY_CONSOLIDATION_*`, `MEMORY_PROSPECTIVE_CHECK_INTERVAL`.
+Используется существующий `OLLAMA_BASE_URL`.
 
 Airi Setup Wizard (вопрос №6) сохраняет выбранные категории памяти и режим автозахвата
 как пользовательское предпочтение в `setup_state.applied_json.memory_preferences`,

@@ -108,6 +108,11 @@ export const DEFAULT_PERSONA =
   'неопределённость. В обычном общении будь живой и естественной, а в технических вопросах — ' +
   'точной и последовательной.'
 
+export function isChatModel(name: string): boolean {
+  // Embedding-модели Ollama не поддерживают /api/chat и не должны выбираться для диалога.
+  return !/embed/i.test(name)
+}
+
 export const DEFAULT_VOICE_DESCRIPTION =
   'Молодой женский голос с лёгким, чистым и немного высоким тембром. Тёплая, дружелюбная и ' +
   'выразительная манера речи. Естественное русское произношение, мягкая интонация, умеренная ' +
@@ -215,7 +220,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return
       }
 
-      const models = await api.models()
+      const installed = await api.models()
+      const models = installed.filter((item) => isChatModel(item.name))
       const current = get().model
       const model = models.some((item) => item.name === current)
         ? current
@@ -223,7 +229,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
       set({
         models,
         model,
-        error: models.length === 0 ? 'В Ollama нет установленных моделей.' : get().error,
+        error:
+          models.length === 0
+            ? 'В Ollama нет установленных чат-моделей.'
+            : get().error,
       })
     } catch (error) {
       set({

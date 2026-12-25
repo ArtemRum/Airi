@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     memory_extraction_enabled: bool = True
     memory_extraction_model: str = ""  # пусто — модель из завершённого хода
     memory_extraction_timeout: float = 60.0
+    memory_extraction_retry_delay: float = 30.0
     memory_extraction_min_chars: int = 30
     memory_extraction_max_items: int = 12
 

@@ -547,10 +547,14 @@ class VoiceOperation:
                 )
             except asyncio.CancelledError:
                 raise
-            except VoiceError:
+            except VoiceError as exc:
                 self._behavior.metrics.counters.failed_segments += 1
                 self._tracker.discard(segment_id)
                 self._release_successor(segment_id)
+                if exc.code != "TTS_SYNTHESIS_FAILED":
+                    # Инфраструктурная ошибка провайдера завершает озвученный ответ
+                    # ошибкой; ошибка синтеза отдельного сегмента лишь пропускает его.
+                    self._error = exc
             except Exception as exc:
                 self._behavior.metrics.counters.failed_segments += 1
                 logger.exception("TTS synthesis failed for segment %s", segment_id)

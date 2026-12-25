@@ -15,6 +15,7 @@ from typing import Any
 from companion.core.config import Settings
 from companion.db.models import utcnow
 from companion.memory.embeddings import EmbeddingPermanentError, EmbeddingTemporaryError
+from companion.memory.extraction import MemoryExtractionError
 from companion.memory.models import BackgroundJob
 from companion.memory.store import MemoryStore
 
@@ -81,6 +82,16 @@ class JobRunner:
             # Некорректная модель/ответ — повтор не поможет.
             logger.warning("Задача %s отклонена: %s", job.kind, exc)
             await self._store.fail_job(job.id, f"{type(exc).__name__}: {exc}", retry=False)
+        except MemoryExtractionError as exc:
+            # Извлечение фактов могло не состояться из-за временной недоступности LLM
+            # или невалидного ответа: повторяем с задержкой и сохраняем причину.
+            logger.warning("Задача %s будет повторена: %s", job.kind, exc)
+            await self._store.fail_job(
+                job.id,
+                f"{type(exc).__name__}: {exc}",
+                retry=True,
+                retry_delay=self._settings.memory_extraction_retry_delay,
+            )
         except Exception as exc:
             logger.warning("Задача %s не выполнена: %s", job.kind, exc)
             await self._store.fail_job(job.id, f"{type(exc).__name__}: {exc}", retry=True)
@@ -88,7 +99,7 @@ class JobRunner:
     async def _schedule(self) -> None:
         now = time.monotonic()
         last_activity = await self._store.last_activity()
-        idle = True
+        idle = False
         if last_activity is not None:
             idle = (utcnow() - last_activity) >= timedelta(
                 seconds=self._settings.memory_consolidation_idle_seconds

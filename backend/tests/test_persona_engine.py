@@ -901,5 +901,5 @@ async def test_interruption_does_not_finalize_persona_observation() -> None:
     operation._messages = RecordingMessages()
     operation._persona = PersonaSpy()
     await operation._finalize_interrupted()
-    assert operation._messages.status == (assistant_id, "interrupted", "")
+    assert operation._messages.status == (assistant_id, "interrupted", None)
     assert PersonaSpy.calls == 0

@@ -1,9 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { api } from '../api/client'
 import type { ChatSocket } from '../api/ws'
 import type { AudioPlayer } from '../voice/audio/audioPlayer'
 import type { ChatSendMessage, Message } from '../types'
-import { useChatStore } from './useChatStore'
+import { isChatModel, useChatStore } from './useChatStore'
+
+afterEach(() => vi.restoreAllMocks())
 
 function setup(sendResult = true) {
   const send = vi.fn((_message: ChatSendMessage) => sendResult)
@@ -222,5 +225,45 @@ describe('useChatStore', () => {
 
     expect(messages()[1].status).toBe('failed')
     expect(useChatStore.getState().error).toContain('Нет соединения')
+  })
+})
+
+describe('useChatStore model selection', () => {
+  it('исключает embedding-модели из выбора для чата', async () => {
+    vi.spyOn(api, 'health').mockResolvedValue({
+      status: 'ok',
+      app: 'companion',
+      ollama: { available: true, base_url: 'http://127.0.0.1:11434' },
+    })
+    vi.spyOn(api, 'models').mockResolvedValue([
+      { name: 'qwen3-embedding:0.6b', size: 1, modified_at: null },
+      { name: 'qwen3.5:4b', size: 2, modified_at: null },
+    ])
+    useChatStore.setState({ model: null, models: [] })
+
+    await useChatStore.getState().refreshOllama()
+
+    expect(isChatModel('qwen3-embedding:0.6b')).toBe(false)
+    expect(isChatModel('qwen3.5:4b')).toBe(true)
+    expect(useChatStore.getState().models.map((item) => item.name)).toEqual(['qwen3.5:4b'])
+    expect(useChatStore.getState().model).toBe('qwen3.5:4b')
+  })
+
+  it('сообщает, если установлены только embedding-модели', async () => {
+    vi.spyOn(api, 'health').mockResolvedValue({
+      status: 'ok',
+      app: 'companion',
+      ollama: { available: true, base_url: 'http://127.0.0.1:11434' },
+    })
+    vi.spyOn(api, 'models').mockResolvedValue([
+      { name: 'qwen3-embedding:0.6b', size: 1, modified_at: null },
+    ])
+    useChatStore.setState({ model: null, models: [] })
+
+    await useChatStore.getState().refreshOllama()
+
+    expect(useChatStore.getState().models).toEqual([])
+    expect(useChatStore.getState().model).toBeNull()
+    expect(useChatStore.getState().error).toContain('чат-моделей')
   })
 })

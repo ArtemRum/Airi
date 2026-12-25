@@ -243,7 +243,11 @@ async def test_turn_idempotency(tmp_path: Path) -> None:
     await service.record_turn(**kwargs)
     turns = await store.pending_turns(10)
     assert len(turns) == 1
-    assert await service.process_turn(turn_id) == {"episode": True, "facts": 0}
+    assert await service.process_turn(turn_id) == {
+        "episode": True,
+        "facts": 0,
+        "extraction": "disabled",
+    }
     assert await service.process_turn(turn_id) == {"skipped": True}
     assert len(await service.list(kinds=["episodic"])) == 1
     await database.close()
