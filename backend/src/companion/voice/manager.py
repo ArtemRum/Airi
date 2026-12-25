@@ -44,12 +44,6 @@ class VoiceManager:
                 self.tts = QwenTTSProvider(self.config)
             except VoiceError as exc:
                 self.tts_error = str(exc)
-            if self.tts is None and self.config.tts_model_path is not None:
-                try:
-                    self.tts = PiperTTS(self.config, provider_name=self.config.tts_provider)
-                    self.tts_error = None
-                except VoiceError:
-                    pass
         elif self.config.tts_provider == "piper":
             try:
                 self.tts = PiperTTS(self.config)

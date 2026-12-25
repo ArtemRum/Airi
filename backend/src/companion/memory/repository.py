@@ -117,28 +117,27 @@ class MemoryRepository:
             return list(result.scalars().all())
 
     async def candidates(
-        self, session_id: uuid.UUID | None, limit: int
+        self, session_id: uuid.UUID | None, limit: int | None = None
     ) -> list[MemoryItem]:
         """Активные неистёкшие кандидаты для поиска, включая прошлые сессии.
 
         ``session_id`` сохранён в сигнатуре для совместимости вызовов. Память
         локальная и однопользовательская: факты, извлечённые в предыдущем разговоре,
-        должны быть доступны в новом. Ранжирование (FTS5 + embeddings + RRF)
-        решает, какие из них попадут в prompt.
+        должны быть доступны в новом. Без ``limit`` возвращаются все активные записи,
+        чтобы старые важные факты не выпадали из поиска; ранжирование
+        (FTS5 + embeddings + RRF) решает, какие из них попадут в prompt.
         """
         async with self._db.session() as session:
             now = utcnow()
             stmt = select(MemoryItem).where(MemoryItem.status == "active")
-            stmt = (
-                stmt.where(
-                    or_(
-                        MemoryItem.expires_at.is_(None),
-                        MemoryItem.expires_at > now,
-                    )
+            stmt = stmt.where(
+                or_(
+                    MemoryItem.expires_at.is_(None),
+                    MemoryItem.expires_at > now,
                 )
-                .order_by(MemoryItem.updated_at.desc())
-                .limit(limit)
-            )
+            ).order_by(MemoryItem.updated_at.desc())
+            if limit is not None:
+                stmt = stmt.limit(limit)
             result = await session.execute(stmt)
             return list(result.scalars().all())
 

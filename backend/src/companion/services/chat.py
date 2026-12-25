@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import uuid
+import weakref
 from collections.abc import AsyncIterator
 from typing import Literal, Protocol
 
@@ -96,7 +97,10 @@ class ChatService:
         self._profiles = profiles
         self._memory = memory
         self._persona = persona
-        self._locks: dict[uuid.UUID, asyncio.Lock] = {}
+        # Слабые ссылки: блокировка живёт, пока идёт генерация или ждёт очередь.
+        self._locks: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     async def generate(
         self,
@@ -121,7 +125,10 @@ class ChatService:
         if await self._sessions.get(session_id) is None:
             raise SessionNotFoundError("Разговор не найден.")
 
-        lock = self._locks.setdefault(session_id, asyncio.Lock())
+        lock = self._locks.get(session_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[session_id] = lock
         if lock.locked():
             raise SessionBusyError("В этом разговоре уже идёт генерация.")
 

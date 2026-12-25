@@ -22,6 +22,7 @@ import type {
   MemoryItem,
   MemoryItemDetail,
   MemoryJob,
+  MemoryRelation,
   MemorySuggestion,
   MemoryUpdatePayload,
 } from '../memory/types'
@@ -180,6 +181,16 @@ export const api = {
   memoryUpdate: (id: string, payload: MemoryUpdatePayload) =>
     request<MemoryItem>(`/memory/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   memoryDelete: (id: string) => request<void>(`/memory/${id}`, { method: 'DELETE' }),
+  memoryAddRelation: (
+    id: string,
+    payload: { target_id: string; relation_type: string; confidence?: number },
+  ) =>
+    request<MemoryRelation>(`/memory/${id}/relations`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  memoryDeleteRelation: (relationId: string) =>
+    request<void>(`/memory/relations/${relationId}`, { method: 'DELETE' }),
   memoryArchive: (id: string) => request<MemoryItem>(`/memory/${id}/archive`, { method: 'POST' }),
   memoryRestore: (id: string) => request<MemoryItem>(`/memory/${id}/restore`, { method: 'POST' }),
   memoryCore: () => request<MemoryItem[]>('/memory/core'),

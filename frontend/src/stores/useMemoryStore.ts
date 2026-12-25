@@ -5,12 +5,19 @@ import type {
   MemoryContextItem,
   MemoryCreatePayload,
   MemoryDiagnostics,
+  MemoryImportResult,
   MemoryItem,
   MemoryItemDetail,
   MemoryJob,
   MemorySuggestion,
   MemoryUpdatePayload,
 } from '../memory/types'
+
+export interface MemoryImportPreview {
+  data: Record<string, unknown>
+  items: number
+  relations: number
+}
 
 export type MemoryTab =
   | 'overview'
@@ -55,6 +62,7 @@ interface MemoryState {
   open: boolean
   tab: MemoryTab
   query: string
+  minImportance: number
   items: MemoryItem[]
   selected: MemoryItemDetail | null
   suggestions: MemorySuggestion[]
@@ -65,9 +73,12 @@ interface MemoryState {
   loading: boolean
   busy: boolean
   error: string | null
+  notice: string | null
+  importPreview: MemoryImportPreview | null
   setOpen: (open: boolean) => void
   setTab: (tab: MemoryTab) => void
   setQuery: (query: string) => void
+  setMinImportance: (value: number) => void
   clearError: () => void
   load: () => Promise<void>
   search: () => Promise<void>
@@ -78,6 +89,15 @@ interface MemoryState {
   archive: (id: string) => Promise<boolean>
   restore: (id: string) => Promise<boolean>
   setProspectiveState: (id: string, state: string) => Promise<boolean>
+  addRelation: (
+    id: string,
+    payload: { target_id: string; relation_type: string; confidence?: number },
+  ) => Promise<boolean>
+  deleteRelation: (relationId: string) => Promise<boolean>
+  exportMemory: () => Promise<Record<string, unknown> | null>
+  prepareImport: (data: unknown) => boolean
+  confirmImport: () => Promise<MemoryImportResult | null>
+  cancelImport: () => void
   loadSuggestions: () => Promise<void>
   resolveSuggestion: (id: string, accept: boolean) => Promise<void>
   loadDiagnostics: () => Promise<void>
@@ -88,6 +108,7 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
   open: false,
   tab: 'overview',
   query: '',
+  minImportance: 0,
   items: [],
   selected: null,
   suggestions: [],
@@ -98,13 +119,19 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
   loading: false,
   busy: false,
   error: null,
+  notice: null,
+  importPreview: null,
 
-  setOpen: (open) => set({ open }),
+  setOpen: (open) => set({ open, ...(open ? {} : { importPreview: null }) }),
   setTab: (tab) => {
-    set({ tab, selected: null })
+    set({ tab, selected: null, notice: null })
     void get().load()
   },
   setQuery: (query) => set({ query }),
+  setMinImportance: (value) => {
+    set({ minImportance: Math.max(0, Math.min(1, value)) })
+    void get().load()
+  },
   clearError: () => set({ error: null }),
 
   load: async () => {
@@ -115,6 +142,8 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
       if (tab === 'archived') params.set('status', 'archived')
       else if (tab === 'candidates') params.set('status', 'candidate')
       else if (tab !== 'overview') params.set('kind', tab)
+      const minImportance = get().minImportance
+      if (minImportance > 0) params.set('min_importance', minImportance.toFixed(2))
       const items = await api.memoryList(params)
       set({ items, loading: false })
     } catch (error) {
@@ -222,6 +251,92 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
       return false
     }
   },
+
+  addRelation: async (id, payload) => {
+    set({ busy: true, error: null, notice: null })
+    try {
+      await api.memoryAddRelation(id, payload)
+      set({ busy: false, selected: await api.memoryGet(id), notice: 'Связь добавлена.' })
+      return true
+    } catch (error) {
+      set({ busy: false, error: message(error) })
+      return false
+    }
+  },
+
+  deleteRelation: async (relationId) => {
+    set({ busy: true, error: null, notice: null })
+    try {
+      await api.memoryDeleteRelation(relationId)
+      const selectedId = get().selected?.id
+      const selected = selectedId ? await api.memoryGet(selectedId) : null
+      set({ busy: false, selected, notice: 'Связь удалена.' })
+      return true
+    } catch (error) {
+      set({ busy: false, error: message(error) })
+      return false
+    }
+  },
+
+  exportMemory: async () => {
+    set({ busy: true, error: null, notice: null })
+    try {
+      const data = await api.memoryExport()
+      const count = Array.isArray(data.items) ? data.items.length : 0
+      set({ busy: false, notice: `Экспортировано записей: ${count}.` })
+      return data
+    } catch (error) {
+      set({ busy: false, error: message(error) })
+      return null
+    }
+  },
+
+  prepareImport: (data) => {
+    set({ error: null, notice: null })
+    if (
+      typeof data !== 'object' ||
+      data === null ||
+      (data as Record<string, unknown>).version !== 1 ||
+      !Array.isArray((data as Record<string, unknown>).items)
+    ) {
+      set({ error: 'Неподдерживаемый формат импорта: нужен JSON версии 1 с массивом items.' })
+      return false
+    }
+    const raw = data as Record<string, unknown>
+    const items = raw.items as unknown[]
+    let relations = 0
+    for (const entry of items) {
+      if (typeof entry === 'object' && entry !== null) {
+        const rels = (entry as Record<string, unknown>).relations
+        if (Array.isArray(rels)) relations += rels.length
+      }
+    }
+    set({ importPreview: { data: raw, items: items.length, relations } })
+    return true
+  },
+
+  confirmImport: async () => {
+    const preview = get().importPreview
+    if (!preview) return null
+    set({ busy: true, error: null, notice: null })
+    try {
+      const result = await api.memoryImport(preview.data)
+      set({
+        busy: false,
+        importPreview: null,
+        notice: `Импорт завершён: добавлено ${result.imported}, дубликатов ${result.duplicates}, пропущено ${result.invalid}, связей ${result.relations}.`,
+      })
+      await get().load()
+      await get().loadSuggestions()
+      await get().loadDiagnostics()
+      return result
+    } catch (error) {
+      set({ busy: false, error: message(error) })
+      return null
+    }
+  },
+
+  cancelImport: () => set({ importPreview: null }),
 
   loadSuggestions: async () => {
     try {

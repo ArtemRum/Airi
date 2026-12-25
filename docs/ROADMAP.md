@@ -36,8 +36,20 @@ Prospective Memory со сроками, Core Memory с подтверждени�
 экспорт/импорт, REST и WebSocket-события, Memory Browser во frontend. Подробности —
 [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md).
 
-Осталось запланированным: LLM-сравнение при дедупликации, preview/confirm импорта в UI,
-разделение пользователей и ResourceCoordinator.
+Осталось запланированным: LLM-сравнение при дедупликации, разделение пользователей и
+ResourceCoordinator. Memory Browser включает поиск, фильтр минимальной важности, связи
+(добавление/удаление), экспорт/импорт JSON с предпросмотром и подтверждением.
+
+## Full System Validation — исправления (2026-12-25)
+
+По результатам аудита исправлены: сокрытие ошибок извлечения памяти (теперь retry/failed с
+`last_error`, учитываются `MEMORY_EXTRACTION_TIMEOUT`/`RETRY_DELAY`, `MEMORY_CAPTURE_ENABLED`,
+`MEMORY_JOB_MAX_ATTEMPTS`), пустая библиотека филлеров, deadlock голосового `chat.completed`,
+выбор embedding-модели для чата, relevance-порог и веса RRF, promotion candidate-фактов,
+Memory Initiative, частичные ответы Setup Wizard и запись свободного текста в системный
+промпт, CORS PUT, read timeout Qwen TTS, отсутствие UI связей/импорта в Memory Browser.
+Подробности изменений — в соответствующих разделах [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md),
+[SETUP_WIZARD.md](SETUP_WIZARD.md), [API.md](API.md), [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Memory Engine — Этап I реализован (2026-12-15)
 

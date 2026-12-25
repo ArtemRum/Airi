@@ -83,7 +83,6 @@ class Settings(BaseSettings):
     memory_context_enabled: bool = True
     memory_context_token_budget: int = 600
     memory_context_max_items: int = 5
-    memory_context_candidate_limit: int = 100
     memory_context_item_chars: int = 500
     memory_core_max_items: int = 4
     memory_capture_enabled: bool = True

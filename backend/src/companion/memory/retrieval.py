@@ -66,9 +66,7 @@ class HybridRetriever:
     async def retrieve(
         self, *, query: str, session_id, limit: int
     ) -> list[MemoryContextItem]:
-        candidates = await self._repository.candidates(
-            session_id, self._settings.memory_context_candidate_limit
-        )
+        candidates = await self._repository.candidates(session_id)
         if not candidates:
             return []
         by_id = {str(item.id): item for item in candidates}
