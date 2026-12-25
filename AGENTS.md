@@ -169,6 +169,7 @@ Airi/
 ## Команды запуска
 
 ```bash
+make install            # интерактивная установка на новом компьютере (scripts/install.sh)
 cd backend && uv sync   # dev + локальная группа voice (голосовые runtime)
 cd backend && uv run uvicorn companion.main:app --app-dir src --reload --host 127.0.0.1 --port 8000
 cd frontend && npm install
