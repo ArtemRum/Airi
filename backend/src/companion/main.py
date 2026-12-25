@@ -29,6 +29,7 @@ from companion.memory.service import MemoryService
 from companion.memory.store import MemoryStore
 from companion.persona.events import PersonaEventBus
 from companion.persona.service import PersonaService
+from companion.resources.coordinator import ResourceCoordinator
 from companion.services.chat import ChatFlowError, ChatService, SessionNotFoundError
 from companion.services.profile import ProfileService
 from companion.setup.service import SetupService
@@ -54,6 +55,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         think=settings.ollama_think,
     )
     app.state.provider = provider
+
+    coordinator = (
+        ResourceCoordinator(settings) if settings.resource_coordinator_enabled else None
+    )
+    app.state.resource_coordinator = coordinator
 
     persona_bus = PersonaEventBus()
     app.state.persona_event_bus = persona_bus
@@ -105,6 +111,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         profile_service,
         memory=memory_service if settings.memory_enabled else None,
         persona=persona_service,
+        coordinator=coordinator,
     )
 
     job_runner = JobRunner(
@@ -118,13 +125,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "consolidate": lambda _payload: memory_service.consolidate(),
             "prospective_check": lambda _payload: memory_service.check_prospective(),
         },
+        coordinator=coordinator,
     )
     job_task = asyncio.create_task(job_runner.run()) if settings.memory_job_enabled else None
     app.state.memory_job_task = job_task
 
-    voice_manager: VoiceManager = app.state.voice_manager or VoiceManager(settings)
+    voice_manager: VoiceManager = app.state.voice_manager or VoiceManager(settings, coordinator)
     app.state.voice_manager = voice_manager
-    preloader = IdleFillerPreloader(voice_manager)
+    preloader = IdleFillerPreloader(voice_manager, coordinator)
     preloader_task = asyncio.create_task(preloader.run())
     app.state.filler_preloader_task = preloader_task
 

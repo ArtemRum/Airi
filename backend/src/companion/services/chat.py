@@ -5,6 +5,7 @@ import logging
 import uuid
 import weakref
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Literal, Protocol
 
 from companion.core.config import Settings
@@ -19,6 +20,7 @@ from companion.persona.protocol import (
     TurnContext,
     TurnObservation,
 )
+from companion.resources.coordinator import ActivityKind, ResourceCoordinator
 from companion.schemas.events import (
     ChatCompleted,
     ChatCompletedPayload,
@@ -89,6 +91,7 @@ class ChatService:
         profiles: ProfileService | None = None,
         memory: MemoryEngine | None = None,
         persona: PersonaEngine | None = None,
+        coordinator: ResourceCoordinator | None = None,
     ) -> None:
         self._sessions = SessionRepository(db)
         self._messages = MessageRepository(db)
@@ -97,12 +100,49 @@ class ChatService:
         self._profiles = profiles
         self._memory = memory
         self._persona = persona
+        self._coordinator = coordinator
         # Слабые ссылки: блокировка живёт, пока идёт генерация или ждёт очередь.
         self._locks: weakref.WeakValueDictionary[uuid.UUID, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
 
+    @asynccontextmanager
+    async def _chat_activity(self) -> AsyncIterator[None]:
+        if self._coordinator is None:
+            yield
+            return
+        async with self._coordinator.foreground(ActivityKind.CHAT):
+            yield
+
     async def generate(
+        self,
+        *,
+        request_id: uuid.UUID,
+        session_id: uuid.UUID,
+        content: str,
+        model: str,
+        response_mode: Literal["text", "voice"] = "text",
+        voice: VoiceSink | None = None,
+    ) -> AsyncIterator[ChatEvent]:
+        """Полный цикл генерации с учётом активности в ResourceCoordinator."""
+        inner = self._generate(
+            request_id=request_id,
+            session_id=session_id,
+            content=content,
+            model=model,
+            response_mode=response_mode,
+            voice=voice,
+        )
+        try:
+            async with self._chat_activity():
+                async for event in inner:
+                    yield event
+        finally:
+            # При aclose() клиента закрываем вложенный генератор синхронно,
+            # чтобы его finally успел пометить сообщение failed до ответа теста.
+            await inner.aclose()
+
+    async def _generate(
         self,
         *,
         request_id: uuid.UUID,

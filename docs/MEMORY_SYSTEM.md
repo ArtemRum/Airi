@@ -184,7 +184,8 @@ lease с восстановлением после перезапуска, де�
 `MEMORY_EMBEDDING_TIMEOUT`, `MEMORY_EMBEDDING_RETRY_DELAY` (задержка повтора задачи
 индексации при временной ошибке Ollama), `MEMORY_SEARCH_DENSE_MIN_SCORE`,
 `MEMORY_SEARCH_MAX_RESULTS`, `MEMORY_CORE_MAX_ITEMS`, `MEMORY_JOB_*`
-(`MEMORY_JOB_MAX_ATTEMPTS` теперь учитывается при постановке задач),
+(`MEMORY_JOB_MAX_ATTEMPTS` теперь учитывается при постановке задач,
+`MEMORY_JOB_MIN_FREE_MEMORY_MB` задаёт порог свободной RAM для фонового воркера),
 `MEMORY_CONSOLIDATION_*`, `MEMORY_PROSPECTIVE_CHECK_INTERVAL`.
 Используется существующий `OLLAMA_BASE_URL`.
 
@@ -210,6 +211,14 @@ Airi Setup Wizard (вопрос №6) сохраняет выбранные ка
 Главное: `jobs.completed` — это завершённые задачи **всех** типов, а не очередь.
 `GET /memory/jobs`, `/memory/runs`, `/memory/audit` — детали. В Memory Browser счётчики
 показываются раздельно, диагностика обновляется раз в 20 с и по кнопке «Обновить».
+
+Фоновые задачи (`extract_turn`, `embed_item`, `consolidate`, `prospective_check`) не
+запускаются во время активного чата, голосовой сессии, TTS/STT или интерактивного поиска
+памяти: `JobRunner` получает единственный фоновый слот через `ResourceCoordinator` и
+захватывает задачи по одной только после допуска, поэтому ожидание не расходует lease
+очереди и не увеличивает `attempts`. Уже идущая задача не прерывается и ограничена
+штатными таймаутами. Снимок координатора доступен в `GET /api/v1/health` (`resources`),
+отключение — через `RESOURCE_COORDINATOR_ENABLED=false` (см. [ARCHITECTURE.md](ARCHITECTURE.md)).
 
 Проверенный жизненный цикл записи: создание → FTS5 → `embed_item` → JobRunner → Ollama →
 вектор в SQLite → гибридный поиск. Повторное сохранение того же текста дедуплицируется по

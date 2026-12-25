@@ -5,10 +5,15 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query, status
 
-from companion.api.deps import get_database, get_memory_service
+from companion.api.deps import get_database, get_memory_service, get_resource_coordinator
 from companion.db.session import Database
 from companion.memory.errors import MemoryNotFoundError
 from companion.memory.service import MemoryService
+from companion.resources.coordinator import (
+    ActivityKind,
+    ResourceCoordinator,
+    track_foreground,
+)
 from companion.schemas.memory import (
     MemoryActionResult,
     MemoryAuditRead,
@@ -65,9 +70,11 @@ async def search_memory(
     session_id: uuid.UUID | None = None,
     limit: int = Query(default=20, ge=1, le=100),
     memory: MemoryService = Depends(get_memory_service),
+    coordinator: ResourceCoordinator | None = Depends(get_resource_coordinator),
 ) -> list[MemoryContextItem]:
     """Гибридный поиск: FTS5 + embeddings + RRF, с деградацией до FTS5."""
-    return await memory.search(q, session_id, limit)
+    async with track_foreground(coordinator, ActivityKind.RECALL):
+        return await memory.search(q, session_id, limit)
 
 
 @router.get("/context", response_model=MemoryContextPreview)
@@ -77,14 +84,16 @@ async def preview_context(
     token_budget: int | None = Query(default=None, ge=100, le=4000),
     max_items: int | None = Query(default=None, ge=1, le=20),
     memory: MemoryService = Depends(get_memory_service),
+    coordinator: ResourceCoordinator | None = Depends(get_resource_coordinator),
 ) -> MemoryContextPreview:
     """Предпросмотр блока, который уйдёт в LLM: ничего не сохраняется."""
-    context = await memory.build_context(
-        query=query,
-        session_id=session_id,
-        token_budget=token_budget,
-        max_items=max_items,
-    )
+    async with track_foreground(coordinator, ActivityKind.RECALL):
+        context = await memory.build_context(
+            query=query,
+            session_id=session_id,
+            token_budget=token_budget,
+            max_items=max_items,
+        )
     return MemoryContextPreview(
         session_id=session_id,
         query=query,

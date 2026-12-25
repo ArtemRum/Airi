@@ -99,12 +99,16 @@ class Settings(BaseSettings):
     memory_extraction_min_chars: int = 30
     memory_extraction_max_items: int = 12
 
+    # Координация активного диалога и фоновых задач
+    resource_coordinator_enabled: bool = True
+
     # Фоновая очередь задач (SQLite, без внешнего брокера)
     memory_job_enabled: bool = True
     memory_job_poll_interval: float = 2.0
     memory_job_lease_seconds: int = 120
     memory_job_max_attempts: int = 3
     memory_job_batch_size: int = 4
+    memory_job_min_free_memory_mb: int = 256
 
     # Гибридный поиск
     memory_embedding_enabled: bool = True

@@ -415,8 +415,31 @@ audit log, экспорт/импорт и WebSocket-события. Индекс
 [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md).
 
 Остаются запланированными: автоматическая ночная консолидация по реальному расписанию,
-продвинутая дедупликация с LLM-сравнением, импорт через preview/confirm в UI, разделение
-пользователей и полноценный ResourceCoordinator.
+продвинутая дедупликация с LLM-сравнением и разделение пользователей.
+
+## ResourceCoordinator (реализован)
+
+Отдельный модуль `companion/resources/` (`coordinator.py`, `system.py`) без новой БД и
+внешних брокеров. Он решает одну задачу: активный диалог и голос не должны конкурировать
+с фоновыми задачами за Ollama, CPU и RAM.
+
+- Foreground (`chat`, `voice`, `tts`, `stt`, `recall`) учитывается счётчиками в памяти
+  процесса и **никогда не ждёт** фоновый слот: `ChatService`, голосовая сессия через
+  `VoiceManager.begin_activity`, интерактивные REST-роуты `/voice/preview`,
+  `/voice/design/preview`, `/voice/profiles` (POST), `/voice/transcribe` и
+  `/memory/search`, `/memory/context`.
+- `JobRunner` получает доступ к единственному фоновому слоту только когда нет foreground
+  и хватает RAM (`MEMORY_JOB_MIN_FREE_MEMORY_MB`); задачи захватываются по одной, поэтому
+  ожидание не расходует lease SQLite-очереди и не увеличивает `attempts`. После начала
+  диалога внутри уже захваченного окна воркер завершает текущую задачу и не берёт следующую.
+- `IdleFillerPreloader` использует тот же слот с приоритетом opportunistic и общие метрики
+  `resources/system.py` (load/RAM/GPU без дополнительных зависимостей): если идёт диалог,
+  фоновая задача памяти или нагрузка превышает `SPEECH_FILLER_PREGEN_*`, попытка
+  пропускается без очереди.
+- Снимок состояния возвращается в `GET /api/v1/health` (`resources`). При
+  `RESOURCE_COORDINATOR_ENABLED=false` координатор не подключается и сохраняется прежнее
+  поведение. Уже идущая фоновая задача не прерывается (ограничена штатными таймаутами);
+  native `_synthesis_lock` TTS runtime остаётся страховкой от гонки с филлером.
 
 ## Airi Setup Wizard
 

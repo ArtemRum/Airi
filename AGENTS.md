@@ -48,6 +48,12 @@
   из ChatService через `build_initiative_hint` и добавляет необязательные `<initiative_hint>`;
   инициатива ограничена cooldown/лимитом, внешних действий не выполняет. Подробности —
   [PERSONA_ENGINE.md](docs/PERSONA_ENGINE.md).
+- ResourceCoordinator — отдельный модуль `companion/resources/` (`coordinator.py`, `system.py`)
+  в памяти процесса без новой БД: foreground-активность чата/голоса/TTS/STT/поиска никогда
+  не ждёт фоновые задачи; `JobRunner` и `IdleFillerPreloader` получают единственный фоновый
+  слот только в паузе диалога и при достаточных ресурсах, не расходуя lease очереди в
+  ожидании. `RESOURCE_COORDINATOR_ENABLED=false` возвращает прежнее поведение; снимок
+  доступен в `/api/v1/health` (`resources`).
 - Airi Setup Wizard — отдельный модуль `companion/setup/` (каталог вопросов, Capability
   Registry, детерминированное `mapping.py`, таблица `setup_state` миграции `0005`),
   пользовательский интерфейс для настройки Persona Engine и пожеланий, а не параллельная
@@ -90,6 +96,7 @@ Airi/
 │   │   ├── persona/             # protocol.py, models.py, policies.py, repository.py, service.py,
 │   │   │                        # identity.py, traits.py, affect.py, expression.py, context.py,
 │   │   │                        # adaptation.py, initiative.py, events.py
+│   │   ├── resources/           # coordinator.py, system.py
 │   │   ├── setup/               # catalog.py, capabilities.py, schemas.py, mapping.py,
 │   │   │                        # models.py, repository.py, service.py
 │   │   ├── schemas/             # chat.py, events.py, profile.py, memory.py, persona.py

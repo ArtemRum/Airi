@@ -1,19 +1,22 @@
 """REST API для состояния, моделей и разговоров."""
 
 import uuid
+from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from companion.api.deps import get_database, get_provider, get_settings
 from companion.core.config import Settings
 from companion.db.repositories import MessageRepository, SessionRepository
 from companion.db.session import Database
 from companion.llm.protocol import LLMProvider
+from companion.resources.coordinator import ResourceCoordinator
 from companion.schemas.chat import (
     HealthResponse,
     MessageRead,
     ModelInfo,
     OllamaHealth,
+    ResourceStatus,
     SessionCreate,
     SessionRead,
 )
@@ -23,13 +26,21 @@ router = APIRouter(prefix="/api/v1")
 
 @router.get("/health", response_model=HealthResponse)
 async def health(
+    request: Request,
     settings: Settings = Depends(get_settings),
     provider: LLMProvider = Depends(get_provider),
 ) -> HealthResponse:
     # Ollama может быть недоступна — backend при этом продолжает работать
     available = await provider.health_check()
+    coordinator: ResourceCoordinator | None = getattr(
+        request.app.state, "resource_coordinator", None
+    )
+    resources = (
+        ResourceStatus(**asdict(coordinator.snapshot())) if coordinator is not None else None
+    )
     return HealthResponse(
-        ollama=OllamaHealth(available=available, base_url=settings.ollama_base_url)
+        ollama=OllamaHealth(available=available, base_url=settings.ollama_base_url),
+        resources=resources,
     )
 
 

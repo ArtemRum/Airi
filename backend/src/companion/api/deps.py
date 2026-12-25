@@ -10,6 +10,7 @@ from companion.memory.protocol import MemoryEngine
 from companion.memory.service import MemoryService
 from companion.persona.events import PersonaEventBus
 from companion.persona.service import PersonaService
+from companion.resources.coordinator import ResourceCoordinator
 from companion.services.chat import ChatService
 from companion.services.profile import ProfileService
 from companion.setup.service import SetupService
@@ -87,3 +88,7 @@ def get_ws_persona_bus(websocket: WebSocket) -> PersonaEventBus:
 
 def get_setup_service(request: Request) -> SetupService:
     return request.app.state.setup_service
+
+
+def get_resource_coordinator(request: Request) -> ResourceCoordinator | None:
+    return getattr(request.app.state, "resource_coordinator", None)

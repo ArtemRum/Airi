@@ -14,10 +14,20 @@ class OllamaHealth(BaseModel):
     base_url: str
 
 
+class ResourceStatus(BaseModel):
+    active: dict[str, int] = Field(default_factory=dict)
+    background_kind: str | None = None
+    background_allowed: bool = True
+    blocked_reason: str | None = None
+    blocked_checks: int = 0
+    last_probe: dict[str, float | None] | None = None
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     app: str = "companion"
     ollama: OllamaHealth
+    resources: ResourceStatus | None = None
 
 
 class ModelInfo(BaseModel):

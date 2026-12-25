@@ -4,6 +4,7 @@ import re
 import time
 
 from companion.core.config import Settings
+from companion.resources.coordinator import ActivityKind, ResourceCoordinator
 from companion.voice.config import VoiceConfig
 from companion.voice.errors import VoiceError
 from companion.voice.providers.piper_tts import PiperTTS
@@ -18,8 +19,11 @@ _PROFILE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
 
 class VoiceManager:
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self, settings: Settings, coordinator: ResourceCoordinator | None = None
+    ) -> None:
         self.config = VoiceConfig.from_settings(settings)
+        self._coordinator = coordinator
         self.stt: STTProvider | None = None
         self.tts: TTSProvider | None = None
         self.stt_error: str | None = None
@@ -90,8 +94,12 @@ class VoiceManager:
     def begin_activity(self) -> None:
         self._active_operations += 1
         self._last_activity = time.monotonic()
+        if self._coordinator is not None:
+            self._coordinator.begin_foreground(ActivityKind.VOICE)
 
     def end_activity(self) -> None:
+        if self._active_operations > 0 and self._coordinator is not None:
+            self._coordinator.end_foreground(ActivityKind.VOICE)
         self._active_operations = max(0, self._active_operations - 1)
         self._last_activity = time.monotonic()
 

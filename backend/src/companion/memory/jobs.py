@@ -18,6 +18,7 @@ from companion.memory.embeddings import EmbeddingPermanentError, EmbeddingTempor
 from companion.memory.extraction import MemoryExtractionError
 from companion.memory.models import BackgroundJob
 from companion.memory.store import MemoryStore
+from companion.resources.coordinator import ResourceCoordinator
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +31,13 @@ class JobRunner:
         store: MemoryStore,
         settings: Settings,
         handlers: dict[str, JobHandler],
+        *,
+        coordinator: ResourceCoordinator | None = None,
     ) -> None:
         self._store = store
         self._settings = settings
         self._handlers = handlers
+        self._coordinator = coordinator
         self._last_consolidation: float = 0.0
         self._last_prospective: float = 0.0
 
@@ -41,15 +45,41 @@ class JobRunner:
         while True:
             try:
                 await self._schedule()
-                jobs = await self._store.claim_jobs(
-                    self._settings.memory_job_batch_size,
-                    self._settings.memory_job_lease_seconds,
-                )
-                if not jobs:
+                if self._coordinator is None:
+                    jobs = await self._store.claim_jobs(
+                        self._settings.memory_job_batch_size,
+                        self._settings.memory_job_lease_seconds,
+                    )
+                    if not jobs:
+                        await asyncio.sleep(self._settings.memory_job_poll_interval)
+                        continue
+                    for job in jobs:
+                        await self.process_job(job)
+                    continue
+
+                # На пустой очереди не трогаем координатор и не читаем метрики.
+                stats = await self._store.job_stats()
+                if stats["queued"] == 0 and stats["running"] == 0:
                     await asyncio.sleep(self._settings.memory_job_poll_interval)
                     continue
-                for job in jobs:
-                    await self.process_job(job)
+
+                # Задачи захватываются по одной только после допуска: ожидание
+                # активного диалога не расходует lease и не увеличивает attempts.
+                processed = 0
+                async with self._coordinator.background("memory"):
+                    while (
+                        processed < self._settings.memory_job_batch_size
+                        and self._coordinator.can_continue()
+                    ):
+                        jobs = await self._store.claim_jobs(
+                            1, self._settings.memory_job_lease_seconds
+                        )
+                        if not jobs:
+                            break
+                        await self.process_job(jobs[0])
+                        processed += 1
+                if processed == 0:
+                    await asyncio.sleep(self._settings.memory_job_poll_interval)
             except asyncio.CancelledError:
                 raise
             except Exception:

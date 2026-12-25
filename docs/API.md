@@ -17,7 +17,7 @@ Frontend в dev-режиме обращается к тому же префик�
 
 ### GET /api/v1/health
 
-Статус приложения и отдельно — доступность Ollama.
+Статус приложения, доступность Ollama и снимок `ResourceCoordinator`.
 
 ```json
 {
@@ -26,11 +26,27 @@ Frontend в dev-режиме обращается к тому же префик�
   "ollama": {
     "available": true,
     "base_url": "http://127.0.0.1:11434"
+  },
+  "resources": {
+    "active": {"chat": 0, "voice": 0, "tts": 0, "stt": 0, "recall": 0},
+    "background_kind": null,
+    "background_allowed": true,
+    "blocked_reason": null,
+    "blocked_checks": 0,
+    "last_probe": {
+      "available_memory_mb": 8192.0,
+      "load_per_cpu": 0.25,
+      "gpu_load_percent": 12.0
+    }
   }
 }
 ```
 
-Проверка Ollama выполняется с коротким таймаутом (`HEALTH_CHECK_TIMEOUT`).
+`resources` отсутствует (`null`), если `RESOURCE_COORDINATOR_ENABLED=false`. Счётчики
+`active` показывают текущие интерактивные операции, `background_kind` — владельца
+единственного фонового слота (`memory` / `filler`), `blocked_reason` — причину последнего
+или текущего отказа доступа. Проверка Ollama выполняется с коротким таймаутом
+(`HEALTH_CHECK_TIMEOUT`).
 
 ### GET /api/v1/models
 
