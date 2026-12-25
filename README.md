@@ -54,6 +54,58 @@
 - Для основного TTS: уже настроенные GGUF-модели Qwen3-TTS, `qwentts.cpp`, Vulkan `.so` и Python 3.12 окружение `.venv-ggml-opt` в `tts-runtime/` (см. [docs/QWEN_TTS.md](docs/QWEN_TTS.md)).
 - Для альтернативного TTS: **piper-tts** + голосовая модель Piper.
 
+## Быстрый старт: копируй и запускай (Linux, Debian/Ubuntu)
+
+Все команды ниже можно выполнить подряд. Они ставят только недостающие
+инструменты и модели; пароли и ключи не требуются.
+
+### 1. Инструменты и Ollama (один раз)
+
+```bash
+sudo apt-get update && sudo apt-get install -y curl ca-certificates git make
+curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"; nvm install 22 && nvm use 22 && nvm alias default 22
+curl -fsSL https://ollama.com/install.sh | sh
+ollama serve      # в отдельном терминале; пропустите, если Ollama уже запущена как сервис
+```
+
+### 2. Модели Ollama (чат + семантическая память)
+
+```bash
+ollama pull qwen3.5:4b
+ollama pull qwen3-embedding:0.6b
+```
+
+### 3. Голос: Sherpa STT + Piper TTS (опционально, небольшой размер)
+
+```bash
+mkdir -p backend/data/models/voice/stt
+curl -fL -o /tmp/sherpa-onnx-small-zipformer-ru.tar.bz2 \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-small-zipformer-ru-2024-09-18.tar.bz2
+tar -xjf /tmp/sherpa-onnx-small-zipformer-ru.tar.bz2 -C backend/data/models/voice/stt --strip-components=1
+curl -fL -o backend/data/models/voice/ru_RU-dmitri-medium.onnx \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx
+curl -fL -o backend/data/models/voice/ru_RU-dmitri-medium.onnx.json \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json
+```
+
+Для Qwen3-TTS GGUF/Vulkan перенесите готовый `tts-runtime/.venv-ggml-opt`,
+`tts-runtime/libqwen-abi5-vulkan.so` и веса из `backend/data/models/voice/qwen3-tts-gguf`
+вручную (см. [docs/QWEN_TTS.md](docs/QWEN_TTS.md)).
+
+### 4. Установка и запуск
+
+```bash
+cd /путь/к/Airi
+make install
+```
+
+Установщик сам создаст `backend/.env`, подхватит `qwen3-embedding:0.6b` и уже скачанные
+модели Sherpa/Piper, применит миграции с бэкапом и запустит `make dev`.
+Если голос не нужен — пропустите шаг 3 и выберите текстовый режим в меню установщика.
+
 ## Установка на новом компьютере
 
 Интерактивный установщик проверяет конфигурацию ПК (ОС, RAM, CPU, GPU/Vulkan, свободное

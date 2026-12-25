@@ -275,15 +275,28 @@ configure_env() {
 }
 
 setup_voice() {
-  local qwen_ok=0 models_ok=0
+  local qwen_ok=0 models_ok=0 stt_ready=0 piper_ready=0
+  local stt_dir="$VOICE_MODELS/stt" piper="$VOICE_MODELS/ru_RU-dmitri-medium.onnx"
   [[ -x "$QWEN_PYTHON" && -f "$QWEN_LIBRARY" ]] && qwen_ok=1
   [[ -d "$VOICE_MODELS/qwen3-tts-gguf" || -d "$VOICE_MODELS/profiles" ]] && models_ok=1
+  [[ -d "$stt_dir" ]] && find "$stt_dir" -maxdepth 2 -type f | grep -q . && stt_ready=1
+  [[ -f "$piper" && -f "$piper.json" ]] && piper_ready=1
 
   if (( qwen_ok && models_ok )) && "$QWEN_PYTHON" -c 'import qwentts_cpp_cpu' >/dev/null 2>&1; then
     info "Qwen3-TTS runtime и модели найдены — голос будет доступен."
     set_env_value VOICE_ENABLED true
     set_env_value TTS_PROVIDER qwen3_tts
     return 0
+  fi
+
+  if (( stt_ready && piper_ready )); then
+    if ask "Найдены готовые модели Sherpa STT и Piper TTS. Включить этот голос?" yes; then
+      set_env_value VOICE_ENABLED true
+      set_env_value TTS_PROVIDER piper
+      set_env_value TTS_MODEL_PATH "./data/models/voice/ru_RU-dmitri-medium.onnx"
+      info "Голос настроен на Sherpa STT + Piper TTS без скачивания."
+      return 0
+    fi
   fi
 
   log "Настройка голоса"
@@ -311,18 +324,19 @@ setup_voice() {
       set_env_value TTS_PROVIDER qwen3_tts
       ;;
     3)
-      local stt_dir="$VOICE_MODELS/stt" piper="$VOICE_MODELS/ru_RU-dmitri-medium.onnx"
-      if ask "Скачать модель Sherpa STT (~50 МБ) и Piper TTS (~60 МБ)?" yes; then
+      if (( stt_ready && piper_ready )) || ask "Скачать модель Sherpa STT (~50 МБ) и Piper TTS (~60 МБ)?" yes; then
         command_present curl || die "curl не найден."
-        mkdir -p "$stt_dir"
-        curl -fL --progress-bar \
-          -o /tmp/opencode/sherpa-onnx-small-zipformer-ru.tar.bz2 \
-          https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-small-zipformer-ru-2024-09-18.tar.bz2
-        tar -xjf /tmp/opencode/sherpa-onnx-small-zipformer-ru.tar.bz2 -C "$stt_dir" --strip-components=1
-        curl -fL --progress-bar -o "$piper" \
-          https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx
-        curl -fL --progress-bar -o "$piper.json" \
-          https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json
+        if ! (( stt_ready && piper_ready )); then
+          mkdir -p "$stt_dir"
+          curl -fL --progress-bar \
+            -o /tmp/opencode/sherpa-onnx-small-zipformer-ru.tar.bz2 \
+            https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-small-zipformer-ru-2024-09-18.tar.bz2
+          tar -xjf /tmp/opencode/sherpa-onnx-small-zipformer-ru.tar.bz2 -C "$stt_dir" --strip-components=1
+          curl -fL --progress-bar -o "$piper" \
+            https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx
+          curl -fL --progress-bar -o "$piper.json" \
+            https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json
+        fi
         set_env_value VOICE_ENABLED true
         set_env_value TTS_PROVIDER piper
         set_env_value TTS_MODEL_PATH "./data/models/voice/ru_RU-dmitri-medium.onnx"
