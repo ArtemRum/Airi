@@ -18,11 +18,29 @@ from companion.memory.embeddings import EmbeddingPermanentError, EmbeddingTempor
 from companion.memory.extraction import MemoryExtractionError
 from companion.memory.models import BackgroundJob
 from companion.memory.store import MemoryStore
-from companion.resources.coordinator import ResourceCoordinator
+from companion.resources.coordinator import (
+    PRIORITY_RANK,
+    BackgroundPreempted,
+    BackgroundPriority,
+    ResourceCoordinator,
+)
 
 logger = logging.getLogger(__name__)
 
 JobHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+# Приоритет фоновых задач: извлечение и индексация после хода важнее
+# плановой консолидации и проверки сроков.
+JOB_KIND_PRIORITY: dict[str, BackgroundPriority] = {
+    "extract_turn": BackgroundPriority.HIGH,
+    "embed_item": BackgroundPriority.HIGH,
+    "consolidate": BackgroundPriority.BACKGROUND,
+    "prospective_check": BackgroundPriority.BACKGROUND,
+}
+
+
+def job_priority(kind: str) -> BackgroundPriority:
+    return JOB_KIND_PRIORITY.get(kind, BackgroundPriority.BACKGROUND)
 
 
 class JobRunner:
@@ -57,27 +75,40 @@ class JobRunner:
                         await self.process_job(job)
                     continue
 
-                # На пустой очереди не трогаем координатор и не читаем метрики.
-                stats = await self._store.job_stats()
-                if stats["queued"] == 0 and stats["running"] == 0:
-                    await asyncio.sleep(self._settings.memory_job_poll_interval)
-                    continue
-
                 # Задачи захватываются по одной только после допуска: ожидание
                 # активного диалога не расходует lease и не увеличивает attempts.
                 processed = 0
-                async with self._coordinator.background("memory"):
-                    while (
-                        processed < self._settings.memory_job_batch_size
-                        and self._coordinator.can_continue()
-                    ):
-                        jobs = await self._store.claim_jobs(
-                            1, self._settings.memory_job_lease_seconds
+                while processed < self._settings.memory_job_batch_size:
+                    next_job = await self._next_job_priority()
+                    if next_job is None:
+                        break
+                    kind, priority = next_job
+                    job: BackgroundJob | None = None
+                    preempted = False
+                    try:
+                        async with self._coordinator.background(
+                            "memory", priority=priority
+                        ):
+                            jobs = await self._store.claim_jobs(
+                                1,
+                                self._settings.memory_job_lease_seconds,
+                                kinds=(kind,),
+                            )
+                            if not jobs:
+                                break
+                            job = jobs[0]
+                            await self.process_job(job)
+                    except BackgroundPreempted:
+                        preempted = True
+                        logger.info(
+                            "Фоновая задача %s прервана активным диалогом и возвращена в очередь",
+                            job.kind if job is not None else kind,
                         )
-                        if not jobs:
-                            break
-                        await self.process_job(jobs[0])
-                        processed += 1
+                    if preempted:
+                        if job is not None:
+                            await self._store.release_job(job.id)
+                        break
+                    processed += 1
                 if processed == 0:
                     await asyncio.sleep(self._settings.memory_job_poll_interval)
             except asyncio.CancelledError:
@@ -85,6 +116,21 @@ class JobRunner:
             except Exception:
                 logger.warning("Ошибка цикла фоновых задач памяти", exc_info=True)
                 await asyncio.sleep(self._settings.memory_job_poll_interval)
+
+    async def _next_job_priority(self) -> tuple[str, BackgroundPriority] | None:
+        """Выбирает готовую задачу с наивысшим приоритетом без захвата lease."""
+        kinds = await self._store.runnable_kinds()
+        if not kinds:
+            return None
+        grouped: dict[BackgroundPriority, list[str]] = {}
+        for kind in kinds:
+            grouped.setdefault(job_priority(kind), []).append(kind)
+        for priority in sorted(grouped, key=lambda item: PRIORITY_RANK[item]):
+            candidates = sorted(grouped[priority])
+            kind = await self._store.next_job_kind(kinds=candidates)
+            if kind is not None:
+                return kind, priority
+        return None
 
     async def process_job(self, job: BackgroundJob) -> None:
         """Обработка одной задачи: успех, корректный пропуск или ошибка с retry."""

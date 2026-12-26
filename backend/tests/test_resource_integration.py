@@ -276,3 +276,158 @@ async def test_coordinator_waiter_cancellation_does_not_leak_slot(tmp_path: Path
         await task
     coordinator.end_foreground(ActivityKind.VOICE)
     assert coordinator.can_run_now()
+
+
+async def test_job_runner_preempts_current_job_and_requeues(tmp_path: Path) -> None:
+    settings = make_settings(
+        tmp_path,
+        memory_consolidation_enabled=False,
+        memory_prospective_check_interval=10**12,
+    )
+    database = Database(settings.database_url)
+    await database.init()
+    store = MemoryStore(database)
+    coordinator = ResourceCoordinator(settings, probe=RichProbe(), probe_cache_seconds=0)
+    job = await store.enqueue("prospective_check", {}, key="preempt-me")
+    started = asyncio.Event()
+    calls = 0
+
+    async def handler(_payload: dict[str, Any]) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            started.set()
+            await asyncio.Event().wait()
+        return {"ok": True}
+
+    runner = JobRunner(store, settings, {"prospective_check": handler}, coordinator=coordinator)
+    task = asyncio.create_task(runner.run())
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    assert coordinator.snapshot().background_kind == "memory"
+
+    coordinator.begin_foreground(ActivityKind.CHAT)
+
+    async def wait_for_requeue() -> None:
+        while True:
+            current = await store.get_job(job.id)
+            if current is not None and current.status == "queued" and current.lease_until is None:
+                return
+            await asyncio.sleep(0.01)
+
+    try:
+        await asyncio.wait_for(wait_for_requeue(), timeout=2.0)
+        current = await store.get_job(job.id)
+        assert current is not None and current.attempts == 0
+        assert calls == 1
+        assert coordinator.snapshot().preemptions == 1
+    finally:
+        coordinator.end_foreground(ActivityKind.CHAT)
+
+    async def wait_for_completion() -> None:
+        while True:
+            current = await store.get_job(job.id)
+            if current is not None and current.status == "completed":
+                return
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_for_completion(), timeout=2.0)
+    current = await store.get_job(job.id)
+    assert current is not None and current.attempts == 1
+    assert calls == 2
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await database.close()
+
+
+async def test_job_runner_processes_high_priority_job_first(tmp_path: Path) -> None:
+    settings = make_settings(
+        tmp_path,
+        memory_consolidation_enabled=False,
+        memory_prospective_check_interval=10**12,
+    )
+    database = Database(settings.database_url)
+    await database.init()
+    store = MemoryStore(database)
+    coordinator = ResourceCoordinator(settings, probe=RichProbe(), probe_cache_seconds=0)
+    order: list[str] = []
+
+    async def handler(kind: str) -> dict[str, Any]:
+        order.append(kind)
+        return {"ok": True}
+
+    coordinator.begin_foreground(ActivityKind.CHAT)
+    await store.enqueue("consolidate", {}, key="priority-low")
+    await store.enqueue("embed_item", {}, key="priority-high")
+    runner = JobRunner(
+        store,
+        settings,
+        {
+            "consolidate": lambda _payload: handler("consolidate"),
+            "embed_item": lambda _payload: handler("embed_item"),
+        },
+        coordinator=coordinator,
+    )
+    task = asyncio.create_task(runner.run())
+    await asyncio.sleep(0.05)
+    assert order == []
+
+    coordinator.end_foreground(ActivityKind.CHAT)
+
+    async def wait_both() -> None:
+        while len(order) < 2:
+            await asyncio.sleep(0.01)
+
+    await asyncio.wait_for(wait_both(), timeout=2.0)
+    assert order == ["embed_item", "consolidate"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await database.close()
+
+
+class BlockingTTS:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.calls = 0
+
+    async def generate_next_filler(self) -> dict[str, object]:
+        self.calls += 1
+        if self.calls == 1:
+            self.started.set()
+            await asyncio.Event().wait()
+        return {"status": "complete"}
+
+
+async def test_filler_preloader_survives_preemption_and_retries(tmp_path: Path) -> None:
+    settings = make_settings(
+        tmp_path,
+        voice_enabled=True,
+        speech_filler_pregen_idle_seconds=10,
+        speech_filler_pregen_interval_seconds=2,
+    )
+    coordinator = ResourceCoordinator(settings, probe=RichProbe(), probe_cache_seconds=0)
+    manager = VoiceManager(settings, coordinator)
+    tts = BlockingTTS()
+    manager.tts = tts  # type: ignore[assignment]
+    manager._last_activity = time.monotonic() - 30
+    preloader = IdleFillerPreloader(manager, coordinator)
+    task = asyncio.create_task(preloader.run())
+    await asyncio.wait_for(tts.started.wait(), timeout=4.0)
+    assert coordinator.snapshot().background_kind == "filler"
+
+    coordinator.begin_foreground(ActivityKind.CHAT)
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    assert coordinator.snapshot().background_kind is None
+    assert coordinator.snapshot().preemptions == 1
+    coordinator.end_foreground(ActivityKind.CHAT)
+
+    async def wait_second_call() -> None:
+        while tts.calls < 2:
+            await asyncio.sleep(0.05)
+
+    await asyncio.wait_for(wait_second_call(), timeout=4.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task

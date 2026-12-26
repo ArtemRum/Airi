@@ -30,9 +30,12 @@ Frontend в dev-режиме обращается к тому же префик�
   "resources": {
     "active": {"chat": 0, "voice": 0, "tts": 0, "stt": 0, "recall": 0},
     "background_kind": null,
+    "background_priority": null,
     "background_allowed": true,
     "blocked_reason": null,
     "blocked_checks": 0,
+    "preemptions": 0,
+    "waiting": [],
     "last_probe": {
       "available_memory_mb": 8192.0,
       "load_per_cpu": 0.25,
@@ -44,9 +47,11 @@ Frontend в dev-режиме обращается к тому же префик�
 
 `resources` отсутствует (`null`), если `RESOURCE_COORDINATOR_ENABLED=false`. Счётчики
 `active` показывают текущие интерактивные операции, `background_kind` — владельца
-единственного фонового слота (`memory` / `filler`), `blocked_reason` — причину последнего
-или текущего отказа доступа. Проверка Ollama выполняется с коротким таймаутом
-(`HEALTH_CHECK_TIMEOUT`).
+единственного фонового слота (`memory` / `filler`), `background_priority` — его приоритет
+(`high` / `background` / `opportunistic`), `waiting` — типы задач, ожидающих слот,
+`preemptions` — сколько раз фоновая задача была прервана началом диалога,
+`blocked_reason` — причину последнего или текущего отказа доступа. Проверка Ollama
+выполняется с коротким таймаутом (`HEALTH_CHECK_TIMEOUT`).
 
 ### GET /api/v1/models
 

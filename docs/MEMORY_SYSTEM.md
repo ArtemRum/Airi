@@ -216,9 +216,12 @@ Airi Setup Wizard (вопрос №6) сохраняет выбранные ка
 запускаются во время активного чата, голосовой сессии, TTS/STT или интерактивного поиска
 памяти: `JobRunner` получает единственный фоновый слот через `ResourceCoordinator` и
 захватывает задачи по одной только после допуска, поэтому ожидание не расходует lease
-очереди и не увеличивает `attempts`. Уже идущая задача не прерывается и ограничена
-штатными таймаутами. Снимок координатора доступен в `GET /api/v1/health` (`resources`),
-отключение — через `RESOURCE_COORDINATOR_ENABLED=false` (см. [ARCHITECTURE.md](ARCHITECTURE.md)).
+очереди и не увеличивает `attempts`. Задачи `extract_turn` и `embed_item` имеют приоритет
+`high`, `consolidate` и `prospective_check` — `background`. Начало диалога прерывает
+текущую фоновую задачу через `BackgroundPreempted`; `JobRunner` возвращает её в очередь
+через `release_job` без расхода попытки, и она продолжится после паузы. Снимок
+координатора доступен в `GET /api/v1/health` (`resources`), отключение — через
+`RESOURCE_COORDINATOR_ENABLED=false` (см. [ARCHITECTURE.md](ARCHITECTURE.md)).
 
 Проверенный жизненный цикл записи: создание → FTS5 → `embed_item` → JobRunner → Ollama →
 вектор в SQLite → гибридный поиск. Повторное сохранение того же текста дедуплицируется по

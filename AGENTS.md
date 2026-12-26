@@ -52,8 +52,11 @@
   в памяти процесса без новой БД: foreground-активность чата/голоса/TTS/STT/поиска никогда
   не ждёт фоновые задачи; `JobRunner` и `IdleFillerPreloader` получают единственный фоновый
   слот только в паузе диалога и при достаточных ресурсах, не расходуя lease очереди в
-  ожидании. `RESOURCE_COORDINATOR_ENABLED=false` возвращает прежнее поведение; снимок
-  доступен в `/api/v1/health` (`resources`).
+  ожидании. Фоновые задачи имеют приоритеты `high` (`extract_turn`, `embed_item`),
+  `background` (`consolidate`, `prospective_check`) и `opportunistic` (филлеры); начало
+  диалога прерывает текущую preemptible-задачу (`BackgroundPreempted`), `JobRunner`
+  возвращает её в очередь через `release_job` без расхода попытки. `RESOURCE_COORDINATOR_ENABLED=false`
+  возвращает прежнее поведение; снимок доступен в `/api/v1/health` (`resources`).
 - Airi Setup Wizard — отдельный модуль `companion/setup/` (каталог вопросов, Capability
   Registry, детерминированное `mapping.py`, таблица `setup_state` миграции `0005`),
   пользовательский интерфейс для настройки Persona Engine и пожеланий, а не параллельная

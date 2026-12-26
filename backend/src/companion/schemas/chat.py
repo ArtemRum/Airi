@@ -17,9 +17,12 @@ class OllamaHealth(BaseModel):
 class ResourceStatus(BaseModel):
     active: dict[str, int] = Field(default_factory=dict)
     background_kind: str | None = None
+    background_priority: str | None = None
     background_allowed: bool = True
     blocked_reason: str | None = None
     blocked_checks: int = 0
+    preemptions: int = 0
+    waiting: list[str] = Field(default_factory=list)
     last_probe: dict[str, float | None] | None = None
 
 

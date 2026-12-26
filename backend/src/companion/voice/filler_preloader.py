@@ -3,7 +3,11 @@
 import asyncio
 import logging
 
-from companion.resources.coordinator import BackgroundPriority, ResourceCoordinator
+from companion.resources.coordinator import (
+    BackgroundPreempted,
+    BackgroundPriority,
+    ResourceCoordinator,
+)
 from companion.resources.system import available_memory_mb, gpu_load_percent, load_per_cpu
 from companion.voice.manager import VoiceManager
 
@@ -68,12 +72,16 @@ class IdleFillerPreloader:
                 continue
 
             if self._coordinator is not None:
-                async with self._coordinator.try_background(
-                    "filler", priority=BackgroundPriority.OPPORTUNISTIC
-                ) as admitted:
-                    if not admitted or not self._manager.idle_for(idle_seconds):
-                        continue
-                    result = await self._generate_once()
+                try:
+                    async with self._coordinator.try_background(
+                        "filler", priority=BackgroundPriority.OPPORTUNISTIC
+                    ) as admitted:
+                        if not admitted or not self._manager.idle_for(idle_seconds):
+                            continue
+                        result = await self._generate_once()
+                except BackgroundPreempted:
+                    logger.info("Idle filler generation preempted by foreground activity")
+                    continue
             else:
                 resources_ok = await asyncio.to_thread(
                     _resources_allow_generation,

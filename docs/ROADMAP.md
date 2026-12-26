@@ -58,14 +58,18 @@ Memory Browser включает поиск, фильтр минимальной 
 
 ## ResourceCoordinator — реализовано (2026-12-25)
 
-Минимальный координатор локальных ресурсов в `companion/resources/`: активный чат, голос,
+Координатор локальных ресурсов в `companion/resources/`: активный чат, голос,
 TTS/STT и интерактивный поиск памяти никогда не ждут фоновые задачи; `JobRunner` берёт
 задачи из SQLite-очереди только в паузе диалога через единственный фоновый слот и
 не расходует lease во время ожидания; подготовка филлеров использует тот же слот и общие
-метрики CPU/RAM/GPU. Снимок — в `GET /api/v1/health` (`resources`), отключение —
-`RESOURCE_COORDINATOR_ENABLED=false`. Уже идущие фоновые задачи не прерываются (preemption
-и полноценный приоритетный планировщик не реализованы); native `_synthesis_lock` TTS runtime
-остаётся страховкой от гонки с генерацией филлеров. Подробности — [ARCHITECTURE.md](ARCHITECTURE.md).
+метрики CPU/RAM/GPU. Реализованы приоритетная очередь фоновых задач (`high` для
+`extract_turn`/`embed_item`, `background` для `consolidate`/`prospective_check`,
+`opportunistic` для филлеров) и preemption: начало диалога прерывает текущую preemptible
+задачу (`BackgroundPreempted`), а `JobRunner` возвращает её в очередь без расхода попытки.
+Снимок — в `GET /api/v1/health` (`resources`), отключение —
+`RESOURCE_COORDINATOR_ENABLED=false`. Не реализовано: управление загрузкой/выгрузкой
+моделей и VRAM, лимиты CPU/RAM по процессам; native `_synthesis_lock` TTS runtime остаётся
+страховкой от гонки с генерацией филлеров. Подробности — [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Full System Validation — исправления (2026-12-25)
 

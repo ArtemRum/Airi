@@ -4,7 +4,9 @@
 - foreground (чат, голос, TTS/STT, интерактивный поиск) никогда не ждёт фон;
 - фоновые задачи получают доступ только в паузе диалога через один общий слот;
 - ожидание не держит lease SQLite-очереди: задача не захватывается, пока нет допуска;
-- оппортунистическая подготовка филлеров дополнительно проверяет CPU/RAM/GPU.
+- у фоновых задач есть приоритеты: HIGH, BACKGROUND и OPPORTUNISTIC;
+- начало интерактивной активности прерывает текущую preemptible фоновую задачу,
+  она получает BackgroundPreempted и возвращает работу в очередь.
 """
 
 import asyncio
@@ -14,6 +16,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 from companion.core.config import Settings
 from companion.resources.system import LinuxSystemProbe, SystemProbe, SystemResources
@@ -30,37 +33,58 @@ class ActivityKind(StrEnum):
 
 
 class BackgroundPriority(StrEnum):
+    HIGH = "high"
     BACKGROUND = "background"
     OPPORTUNISTIC = "opportunistic"
+
+
+PRIORITY_RANK: dict[BackgroundPriority, int] = {
+    BackgroundPriority.HIGH: 0,
+    BackgroundPriority.BACKGROUND: 1,
+    BackgroundPriority.OPPORTUNISTIC: 2,
+}
+
+
+class BackgroundPreempted(Exception):
+    """Фоновая задача прервана началом интерактивной активности."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(f"Фоновая задача '{kind}' прервана активным диалогом")
+        self.kind = kind
 
 
 @dataclass(frozen=True)
 class ResourceSnapshot:
     active: dict[str, int] = field(default_factory=dict)
     background_kind: str | None = None
+    background_priority: str | None = None
     background_allowed: bool = False
     blocked_reason: str | None = None
     blocked_checks: int = 0
+    preemptions: int = 0
+    waiting: list[str] = field(default_factory=list)
     last_probe: SystemResources | None = None
 
 
-class _Waiters:
-    """Неблокирующая рассылка пробуждения для ожидающих фоновых задач."""
+@dataclass
+class BackgroundLease:
+    """Владение единственным фоновым слотом на время одной операции."""
 
-    def __init__(self) -> None:
-        self._events: set[asyncio.Event] = set()
+    kind: str
+    priority: BackgroundPriority
+    task: asyncio.Task[Any] | None
+    preemptible: bool = True
+    preempted: bool = False
 
-    def register(self) -> asyncio.Event:
-        event = asyncio.Event()
-        self._events.add(event)
-        return event
 
-    def discard(self, event: asyncio.Event) -> None:
-        self._events.discard(event)
-
-    def notify_all(self) -> None:
-        for event in list(self._events):
-            event.set()
+@dataclass
+class _Waiter:
+    kind: str
+    priority: BackgroundPriority
+    task: asyncio.Task[Any] | None
+    preemptible: bool
+    event: asyncio.Event = field(default_factory=asyncio.Event)
+    lease: BackgroundLease | None = None
 
 
 class ResourceCoordinator:
@@ -75,12 +99,13 @@ class ResourceCoordinator:
         self._probe = probe or LinuxSystemProbe()
         self._probe_cache_seconds = max(0.0, probe_cache_seconds)
         self._active: dict[str, int] = {kind.value: 0 for kind in ActivityKind}
-        # Флаг владельца слота проверяется и выставляется без await между ними:
-        # в event loop это атомарная операция, у asyncio.Lock нет blocking=False.
-        self._background_owner: str | None = None
-        self._waiters = _Waiters()
+        # Слот проверяется и выставляется без await между ними: в event loop это
+        # атомарная операция, у asyncio.Lock нет blocking=False.
+        self._lease: BackgroundLease | None = None
+        self._waiters: list[_Waiter] = []
         self._blocked_checks = 0
         self._blocked_reason: str | None = None
+        self._preemptions = 0
         self._last_probe: SystemResources | None = None
         self._probe_at: float = 0.0
 
@@ -89,6 +114,7 @@ class ResourceCoordinator:
     def begin_foreground(self, kind: str | ActivityKind) -> None:
         key = str(kind)
         self._active[key] = self._active.get(key, 0) + 1
+        self._preempt_running_background()
 
     def end_foreground(self, kind: str | ActivityKind) -> None:
         key = str(kind)
@@ -97,7 +123,7 @@ class ResourceCoordinator:
             self._active[key] = 0
         else:
             self._active[key] = count - 1
-        self._waiters.notify_all()
+        self._dispatch()
 
     @asynccontextmanager
     async def foreground(self, kind: str | ActivityKind) -> AsyncIterator[None]:
@@ -113,6 +139,23 @@ class ResourceCoordinator:
                 return f"foreground:{kind}"
         return None
 
+    def _preempt_running_background(self) -> None:
+        lease = self._lease
+        if lease is None or not lease.preemptible or lease.preempted:
+            return
+        task = lease.task
+        if task is None or task.done():
+            return
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        if task is current:
+            return
+        lease.preempted = True
+        self._preemptions += 1
+        task.cancel()
+
     def can_continue(self) -> bool:
         """Можно ли продолжать задачи внутри уже занятого фонового слота."""
         if self._foreground_reason() is not None:
@@ -123,7 +166,7 @@ class ResourceCoordinator:
 
     def can_run_now(self) -> bool:
         """Быстрая синхронная проверка перед захватом нового фонового слота."""
-        return self.can_continue() and self._background_owner is None
+        return self.can_continue() and self._lease is None
 
     # --- background ------------------------------------------------------
 
@@ -133,26 +176,37 @@ class ResourceCoordinator:
         kind: str,
         *,
         priority: BackgroundPriority = BackgroundPriority.BACKGROUND,
-    ) -> AsyncIterator[None]:
-        """Ждёт безопасного окна, затем держит единственный фоновый слот."""
-        waiter = self._waiters.register()
+        preemptible: bool = True,
+    ) -> AsyncIterator[BackgroundLease]:
+        """Ждёт безопасного окна с учётом приоритета, затем держит фоновый слот."""
+        waiter = _Waiter(
+            kind=kind,
+            priority=priority,
+            task=asyncio.current_task(),
+            preemptible=preemptible,
+        )
+        self._waiters.append(waiter)
+        self._dispatch()
         try:
-            while True:
-                allowed, reason = self._allowed(priority)
-                if allowed and self._background_owner is None:
-                    self._background_owner = kind
-                    break
-                self._record_blocked(reason if not allowed else "background:busy")
-                await waiter.wait()
-                waiter.clear()
-        finally:
-            self._waiters.discard(waiter)
+            await waiter.event.wait()
+        except asyncio.CancelledError:
+            if waiter in self._waiters:
+                self._waiters.remove(waiter)
+            elif waiter.lease is not None:
+                self._release_lease(waiter.lease)
+            self._dispatch()
+            raise
 
+        lease = waiter.lease
+        assert lease is not None
         try:
-            yield
+            yield lease
+        except asyncio.CancelledError:
+            if lease.preempted:
+                raise BackgroundPreempted(lease.kind) from None
+            raise
         finally:
-            self._background_owner = None
-            self._waiters.notify_all()
+            self._release_lease(lease)
 
     @asynccontextmanager
     async def try_background(
@@ -160,34 +214,85 @@ class ResourceCoordinator:
         kind: str,
         *,
         priority: BackgroundPriority = BackgroundPriority.OPPORTUNISTIC,
+        preemptible: bool = True,
     ) -> AsyncIterator[bool]:
-        """Неблокирующая попытка: оппортунистическая задача пропускается, если занято."""
+        """Неблокирующая попытка: задача пропускается, если слот занят."""
+        # Сначала даём шанс уже ожидающим приоритетным задачам.
+        self._dispatch()
         allowed, reason = self._allowed(priority)
-        if not allowed or self._background_owner is not None:
-            self._record_blocked(reason if not allowed else "background:busy")
+        if not allowed or self._lease is not None:
+            self._record_blocked(reason if not allowed else f"background:{self._lease.kind}")
             yield False
             return
-        self._background_owner = kind
+        if self._waiters:
+            # Приоритетная очередь важнее неблокирующей оппортунистической попытки.
+            self._record_blocked("background:queued")
+            yield False
+            return
+
+        lease = BackgroundLease(
+            kind=kind,
+            priority=priority,
+            task=asyncio.current_task(),
+            preemptible=preemptible,
+        )
+        self._lease = lease
         try:
             yield True
+        except asyncio.CancelledError:
+            if lease.preempted:
+                raise BackgroundPreempted(lease.kind) from None
+            raise
         finally:
-            self._background_owner = None
-            self._waiters.notify_all()
+            self._release_lease(lease)
+
+    def _dispatch(self) -> None:
+        """Выдаёт свободный слот самому приоритетному ожидающему, если можно."""
+        if self._lease is not None:
+            return
+        while self._waiters:
+            if self._foreground_reason() is not None:
+                return
+            self._waiters.sort(key=lambda waiter: PRIORITY_RANK[waiter.priority])
+            waiter = self._waiters[0]
+            if waiter.task is not None and waiter.task.done():
+                self._waiters.pop(0)
+                continue
+            allowed, reason = self._allowed(waiter.priority)
+            if not allowed:
+                self._record_blocked(reason)
+                return
+            self._waiters.pop(0)
+            lease = BackgroundLease(
+                kind=waiter.kind,
+                priority=waiter.priority,
+                task=waiter.task,
+                preemptible=waiter.preemptible,
+            )
+            self._lease = lease
+            waiter.lease = lease
+            waiter.event.set()
+            return
+
+    def _release_lease(self, lease: BackgroundLease) -> None:
+        if self._lease is lease:
+            self._lease = None
+            self._dispatch()
 
     def _allowed(self, priority: BackgroundPriority) -> tuple[bool, str | None]:
         reason = self._foreground_reason()
         if reason is not None:
             return False, reason
-        if self._background_owner is not None:
-            return False, f"background:{self._background_owner}"
+        if self._lease is not None:
+            return False, f"background:{self._lease.kind}"
 
         resources = self._read_probe()
         # Повторная проверка на случай подмены probe с побочными эффектами.
         reason = self._foreground_reason()
         if reason is not None:
             return False, reason
-        if self._background_owner is not None:
-            return False, f"background:{self._background_owner}"
+        if self._lease is not None:
+            return False, f"background:{self._lease.kind}"
 
         if priority == BackgroundPriority.OPPORTUNISTIC:
             denied = self._opportunistic_denial(resources)
@@ -232,18 +337,27 @@ class ResourceCoordinator:
 
     def snapshot(self) -> ResourceSnapshot:
         reason = self._foreground_reason()
-        if reason is None and self._background_owner is not None:
-            reason = f"background:{self._background_owner}"
+        if reason is None and self._lease is not None:
+            reason = f"background:{self._lease.kind}"
         if reason is None and not self.can_continue():
             reason = "resources:memory"
         if reason is None:
             reason = self._blocked_reason
+        waiting = [
+            waiter.kind
+            for waiter in sorted(self._waiters, key=lambda item: PRIORITY_RANK[item.priority])
+        ]
         return ResourceSnapshot(
             active=dict(self._active),
-            background_kind=self._background_owner,
+            background_kind=self._lease.kind if self._lease is not None else None,
+            background_priority=(
+                self._lease.priority.value if self._lease is not None else None
+            ),
             background_allowed=self.can_run_now(),
             blocked_reason=reason,
             blocked_checks=self._blocked_checks,
+            preemptions=self._preemptions,
+            waiting=waiting,
             last_probe=self._last_probe,
         )
 

@@ -8,6 +8,7 @@ import pytest
 from companion.core.config import Settings
 from companion.resources.coordinator import (
     ActivityKind,
+    BackgroundPreempted,
     BackgroundPriority,
     ResourceCoordinator,
     track_foreground,
@@ -89,9 +90,14 @@ async def test_foreground_never_waits_for_background_slot(tmp_path: Path) -> Non
     async with coordinator.foreground(ActivityKind.CHAT):
         assert coordinator.snapshot().active["chat"] == 1
         assert not coordinator.can_run_now()
-    release.set()
-    await task
+        # Начало диалога прерывает текущую фоновую задачу и освобождает слот.
+        with pytest.raises(BackgroundPreempted):
+            await asyncio.wait_for(task, timeout=1.0)
+        assert coordinator.snapshot().background_kind is None
+        assert coordinator.snapshot().preemptions == 1
     assert coordinator.snapshot().active["chat"] == 0
+    assert coordinator.can_run_now()
+    release.set()
 
 
 @pytest.mark.asyncio
@@ -195,4 +201,93 @@ async def test_track_foreground_handles_none_and_coordinator(tmp_path: Path) -> 
     async with track_foreground(coordinator, ActivityKind.RECALL):
         assert not coordinator.can_run_now()
         assert coordinator.snapshot().blocked_reason == "foreground:recall"
+    assert coordinator.can_run_now()
+
+
+@pytest.mark.asyncio
+async def test_background_waiters_are_admitted_by_priority(tmp_path: Path) -> None:
+    coordinator = ResourceCoordinator(
+        coordinator_settings(tmp_path),
+        probe=FakeProbe(SystemResources(8192.0, 0.1, 5.0)),
+        probe_cache_seconds=0,
+    )
+    entered: dict[str, asyncio.Event] = {
+        "low": asyncio.Event(),
+        "high": asyncio.Event(),
+    }
+    release = asyncio.Event()
+
+    async def waiter(kind: str, priority: BackgroundPriority) -> None:
+        async with coordinator.background(kind, priority=priority):
+            entered[kind].set()
+            await release.wait()
+
+    coordinator.begin_foreground(ActivityKind.CHAT)
+    low = asyncio.create_task(waiter("low", BackgroundPriority.BACKGROUND))
+    await asyncio.sleep(0.01)
+    high = asyncio.create_task(waiter("high", BackgroundPriority.HIGH))
+    await asyncio.sleep(0.01)
+    assert coordinator.snapshot().waiting == ["high", "low"]
+
+    coordinator.end_foreground(ActivityKind.CHAT)
+    await asyncio.wait_for(entered["high"].wait(), timeout=1.0)
+    assert not entered["low"].is_set()
+    assert coordinator.snapshot().background_kind == "high"
+    assert coordinator.snapshot().background_priority == "high"
+
+    release.set()
+    await asyncio.wait_for(entered["low"].wait(), timeout=1.0)
+    await asyncio.gather(high, low)
+
+
+@pytest.mark.asyncio
+async def test_non_preemptible_background_finishes_when_foreground_starts(
+    tmp_path: Path,
+) -> None:
+    coordinator = ResourceCoordinator(
+        coordinator_settings(tmp_path),
+        probe=FakeProbe(SystemResources(8192.0, 0.1, 5.0)),
+        probe_cache_seconds=0,
+    )
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def background_job() -> None:
+        async with coordinator.background("memory", preemptible=False):
+            entered.set()
+            await release.wait()
+
+    task = asyncio.create_task(background_job())
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+    coordinator.begin_foreground(ActivityKind.CHAT)
+    await asyncio.sleep(0.02)
+    assert not task.done()
+    assert coordinator.snapshot().preemptions == 0
+    assert coordinator.snapshot().background_kind == "memory"
+    release.set()
+    await task
+    coordinator.end_foreground(ActivityKind.CHAT)
+    assert coordinator.can_run_now()
+
+
+@pytest.mark.asyncio
+async def test_background_external_cancellation_is_not_preemption(tmp_path: Path) -> None:
+    coordinator = ResourceCoordinator(
+        coordinator_settings(tmp_path),
+        probe=FakeProbe(SystemResources(8192.0, 0.1, 5.0)),
+        probe_cache_seconds=0,
+    )
+    entered = asyncio.Event()
+
+    async def background_job() -> None:
+        async with coordinator.background("memory"):
+            entered.set()
+            await asyncio.Event().wait()
+
+    task = asyncio.create_task(background_job())
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert coordinator.snapshot().preemptions == 0
     assert coordinator.can_run_now()
