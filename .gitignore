@@ -2,8 +2,10 @@
 __pycache__/
 *.py[cod]
 .venv/
+.venv-*/
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
 *.egg-info/
 
 # Локальные данные и БД
@@ -12,11 +14,29 @@ backend/data/
 *.db-journal
 *.db-wal
 *.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-*
 
-# Окружение (реальный .env не попадает в Git)
+# Окружение и секреты (реальный .env не попадает в Git)
 .env
 .env.*
 !.env.example
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+
+# Скачанные модели, кэши и аудио
+*.gguf
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.wav
+.cache/
 
 # Node / frontend
 node_modules/
