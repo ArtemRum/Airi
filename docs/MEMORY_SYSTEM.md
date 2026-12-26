@@ -132,7 +132,13 @@ FTS5 восстанавливается `fts_rebuild()` (перестраива�
 ## 5. Sleep Engine
 
 `POST /api/v1/memory/consolidations` ставит задачу в очередь; `POST .../run` выполняет
-синхронно. Планировщик запускает консолидацию после периода бездействия и периодически.
+синхронно. Планировщик запускает консолидацию после периода бездействия
+(`MEMORY_CONSOLIDATION_IDLE_SECONDS`) в одном из режимов
+`MEMORY_CONSOLIDATION_SCHEDULE`: `interval` — периодически раз в
+`MEMORY_CONSOLIDATION_INTERVAL_SECONDS`; `nightly` — один раз за локальную дату
+в ночном окне `[MEMORY_CONSOLIDATION_NIGHT_START_HOUR, MEMORY_CONSOLIDATION_NIGHT_END_HOUR)`
+(окно может переходить через полночь; ключ задачи `consolidate:nightly:<дата>`
+не даёт повторить запуск после перезапуска или завершения задачи).
 
 Операции: слияние дубликатов (`supersedes`) с переносом их источников к keeper,
 повышение multi-source кандидатов до active, архивация устаревших working-записей,
@@ -199,7 +205,8 @@ lease с восстановлением после перезапуска, де�
 `MEMORY_SEARCH_MAX_RESULTS`, `MEMORY_CORE_MAX_ITEMS`, `MEMORY_JOB_*`
 (`MEMORY_JOB_MAX_ATTEMPTS` теперь учитывается при постановке задач,
 `MEMORY_JOB_MIN_FREE_MEMORY_MB` задаёт порог свободной RAM для фонового воркера),
-`MEMORY_CONSOLIDATION_*` (включая `MEMORY_CONSOLIDATION_LLM_DEDUP_*`),
+`MEMORY_CONSOLIDATION_*` (включая `MEMORY_CONSOLIDATION_SCHEDULE`,
+`MEMORY_CONSOLIDATION_NIGHT_*` и `MEMORY_CONSOLIDATION_LLM_DEDUP_*`),
 `MEMORY_PROSPECTIVE_CHECK_INTERVAL`. Используется существующий `OLLAMA_BASE_URL`.
 
 Airi Setup Wizard (вопрос №6) сохраняет выбранные категории памяти и режим автозахвата

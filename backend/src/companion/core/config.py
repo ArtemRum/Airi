@@ -1,6 +1,7 @@
 """Конфигурация приложения. Все настройки приходят из окружения или .env."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -139,8 +140,13 @@ class Settings(BaseSettings):
 
     # Sleep Engine и Prospective Memory
     memory_consolidation_enabled: bool = True
+    # interval — раз в memory_consolidation_interval_seconds после простоя;
+    # nightly — один раз за локальную дату внутри ночного окна [start, end).
+    memory_consolidation_schedule: Literal["interval", "nightly"] = "interval"
     memory_consolidation_idle_seconds: int = 900
     memory_consolidation_interval_seconds: int = 3600
+    memory_consolidation_night_start_hour: int = Field(default=3, ge=0, le=23)
+    memory_consolidation_night_end_hour: int = Field(default=6, ge=0, le=23)
     memory_prospective_check_interval: int = 300
 
     # LLM-подтверждение нечётких дубликатов во время консолидации

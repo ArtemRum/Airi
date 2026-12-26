@@ -9,7 +9,7 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from companion.core.config import Settings
@@ -41,6 +41,15 @@ JOB_KIND_PRIORITY: dict[str, BackgroundPriority] = {
 
 def job_priority(kind: str) -> BackgroundPriority:
     return JOB_KIND_PRIORITY.get(kind, BackgroundPriority.BACKGROUND)
+
+
+def in_night_window(hour: int, start_hour: int, end_hour: int) -> bool:
+    """Попадает ли час в ночное окно; окно может переходить через полночь."""
+    if start_hour == end_hour:
+        return True
+    if start_hour < end_hour:
+        return start_hour <= hour < end_hour
+    return hour >= start_hour or hour < end_hour
 
 
 class JobRunner:
@@ -172,7 +181,7 @@ class JobRunner:
             logger.warning("Задача %s не выполнена: %s", job.kind, exc)
             await self._store.fail_job(job.id, f"{type(exc).__name__}: {exc}", retry=True)
 
-    async def _schedule(self) -> None:
+    async def _schedule(self, now_local: datetime | None = None) -> None:
         now = time.monotonic()
         last_activity = await self._store.last_activity()
         idle = False
@@ -180,16 +189,28 @@ class JobRunner:
             idle = (utcnow() - last_activity) >= timedelta(
                 seconds=self._settings.memory_consolidation_idle_seconds
             )
-        if (
-            self._settings.memory_consolidation_enabled
-            and idle
-            and now - self._last_consolidation
-            >= self._settings.memory_consolidation_interval_seconds
-        ):
-            self._last_consolidation = now
-            await self._store.enqueue(
-                "consolidate", {}, key=f"consolidate:{int(time.time() // 60)}"
-            )
+        if self._settings.memory_consolidation_enabled and idle:
+            if self._settings.memory_consolidation_schedule == "nightly":
+                local_now = now_local or datetime.now().astimezone()
+                if in_night_window(
+                    local_now.hour,
+                    self._settings.memory_consolidation_night_start_hour,
+                    self._settings.memory_consolidation_night_end_hour,
+                ):
+                    await self._store.enqueue(
+                        "consolidate",
+                        {},
+                        key=f"consolidate:nightly:{local_now.date().isoformat()}",
+                        include_terminal=True,
+                    )
+            elif (
+                now - self._last_consolidation
+                >= self._settings.memory_consolidation_interval_seconds
+            ):
+                self._last_consolidation = now
+                await self._store.enqueue(
+                    "consolidate", {}, key=f"consolidate:{int(time.time() // 60)}"
+                )
         if now - self._last_prospective >= self._settings.memory_prospective_check_interval:
             self._last_prospective = now
             await self._store.enqueue(
