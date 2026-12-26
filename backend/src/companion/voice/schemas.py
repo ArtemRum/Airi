@@ -1,5 +1,7 @@
 """Схемы REST Voice Engine."""
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from companion.voice.providers.stt_protocol import TranscriptionResult
@@ -12,12 +14,25 @@ class VoiceComponentStatus(BaseModel):
     detail: str | None = None
 
 
+class VoiceProviderOption(BaseModel):
+    id: str
+    name: str
+    available: bool
+    detail: str | None = None
+
+
+class VoiceProviderSelectRequest(BaseModel):
+    provider: Literal["qwen3_tts", "piper"]
+
+
 class VoiceStatusResponse(BaseModel):
     enabled: bool
     stt: VoiceComponentStatus
     tts: VoiceComponentStatus
     max_recording_seconds: int
     max_upload_mb: int
+    tts_providers: list[VoiceProviderOption] = Field(default_factory=list)
+    selected_tts_provider: str | None = None
 
 
 class VoicePreviewRequest(BaseModel):

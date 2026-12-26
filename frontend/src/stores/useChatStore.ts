@@ -3,7 +3,7 @@ import { create } from 'zustand'
 import { api, ApiError } from '../api/client'
 import { ChatSocket } from '../api/ws'
 import { AudioPlayer } from '../voice/audio/audioPlayer'
-import type { VoiceState, VoiceStatus } from '../voice/types'
+import type { TTSProviderId, VoiceState, VoiceStatus } from '../voice/types'
 import type {
   AiriProfile,
   AppStatus,
@@ -37,6 +37,7 @@ interface ChatState {
   activeResponseMode: 'text' | 'voice'
   voiceState: VoiceState
   voiceStatus: VoiceStatus | null
+  ttsProvider: TTSProviderId | null
   voiceError: string | null
   recognizedText: string | null
   voiceSettings: VoiceSettings
@@ -51,6 +52,7 @@ interface ChatState {
   setSettingsOpen: (open: boolean) => void
   refreshOllama: () => Promise<void>
   refreshVoiceStatus: () => Promise<void>
+  selectTtsProvider: (provider: TTSProviderId) => Promise<void>
   newSession: () => Promise<string | null>
   selectSession: (id: string) => Promise<void>
   deleteSession: (id: string) => Promise<void>
@@ -100,6 +102,16 @@ function loadVoiceSettings(): VoiceSettings {
   return { speed: 1, volume: 1, profile_id: 'standard' }
 }
 
+function loadTtsProvider(): TTSProviderId | null {
+  try {
+    const raw = localStorage.getItem('airi.tts.provider')
+    if (raw === 'qwen3_tts' || raw === 'piper') return raw
+  } catch {
+    // локальные настройки необязательны
+  }
+  return null
+}
+
 export const DEFAULT_PERSONA =
   'Ты — Airi, дружелюбный и любознательный ИИ-компаньон. Общайся естественно и непринуждённо, ' +
   'будь внимательной к собеседнику, проявляй искренний интерес к его идеям. Используй лёгкий ' +
@@ -140,6 +152,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   activeResponseMode: 'text',
   voiceState: 'idle',
   voiceStatus: null,
+  ttsProvider: loadTtsProvider(),
   voiceError: null,
   recognizedText: null,
   voiceSettings: loadVoiceSettings(),
@@ -246,7 +259,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   refreshVoiceStatus: async () => {
     try {
-      const status = await api.voiceStatus()
+      let status = await api.voiceStatus()
+      const saved = get().ttsProvider
+      const available = status.tts_providers?.some((item) => item.id === saved && item.available)
+      if (saved && available && status.tts.provider !== saved) {
+        status = await api.selectVoiceProvider(saved)
+      }
+      set({ ttsProvider: (status.tts.provider as TTSProviderId | undefined) ?? null })
       const ttsProblem = status.enabled && !status.tts.available
       set({
         voiceStatus: status,
@@ -257,6 +276,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     } catch (error) {
       set({ voiceStatus: null, voiceError: errorMessage(error) })
     }
+  },
+
+  selectTtsProvider: async (provider) => {
+    const status = await api.selectVoiceProvider(provider)
+    try {
+      localStorage.setItem('airi.tts.provider', provider)
+    } catch {
+      // локальные настройки необязательны
+    }
+    const ttsProblem = status.enabled && !status.tts.available
+    set({
+      voiceStatus: status,
+      ttsProvider: provider,
+      voiceError: ttsProblem
+        ? `TTS недоступен: ${status.tts.detail ?? 'модель не настроена'}. Текстовый режим работает.`
+        : null,
+    })
   },
 
   newSession: async () => {

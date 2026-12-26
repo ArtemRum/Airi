@@ -13,7 +13,7 @@ from companion.resources.coordinator import (
     track_foreground,
 )
 from companion.services.profile import ProfileService
-from companion.voice.errors import STTNotConfiguredError, TTSNotConfiguredError
+from companion.voice.errors import STTNotConfiguredError, TTSNotConfiguredError, VoiceError
 from companion.voice.manager import VoiceManager
 from companion.voice.schemas import (
     TranscriptionResponse,
@@ -21,6 +21,8 @@ from companion.voice.schemas import (
     VoiceDesignPreviewRequest,
     VoicePreviewRequest,
     VoiceProfileCreatedResponse,
+    VoiceProviderOption,
+    VoiceProviderSelectRequest,
     VoiceStatusResponse,
 )
 from companion.voice.services.voice_input import VoiceInputService
@@ -50,15 +52,18 @@ async def voice_profiles(manager: VoiceManager = Depends(get_voice_manager)) -> 
         profiles = await manager.tts.list_voice_profiles()  # type: ignore[attr-defined]
     except Exception as exc:
         return {"profiles": [], "default_profile": "standard", "error": str(exc)}
+    preferred = manager.config.tts_voice_name
     default_profile = next(
-        (item["id"] for item in profiles if item["id"] == "standard"),
-        profiles[0]["id"] if profiles else "standard",
+        (item["id"] for item in profiles if item["id"] == preferred),
+        next(
+            (item["id"] for item in profiles if item["id"] == "standard"),
+            profiles[0]["id"] if profiles else "standard",
+        ),
     )
     return {"profiles": profiles, "default_profile": default_profile}
 
 
-@router.get("/status", response_model=VoiceStatusResponse)
-async def voice_status(manager: VoiceManager = Depends(get_voice_manager)) -> VoiceStatusResponse:
+async def _voice_status_response(manager: VoiceManager) -> VoiceStatusResponse:
     stt_available = manager.stt is not None and await manager.stt.health_check()
     tts_available = manager.tts is not None and await manager.tts.health_check()
     stt_detail = manager.stt_error
@@ -67,6 +72,13 @@ async def voice_status(manager: VoiceManager = Depends(get_voice_manager)) -> Vo
     tts_detail = manager.tts_error
     if manager.tts is not None and not tts_available and not tts_detail:
         tts_detail = "Локальный TTS не прошёл проверку доступности."
+    options = [VoiceProviderOption(**item) for item in await manager.tts_provider_options()]
+    active = manager.active_tts_provider or manager.config.tts_provider
+    model = (
+        str(manager.config.tts_model_path)
+        if active == "piper"
+        else str(manager.config.qwen_tts_model_dir)
+    )
     return VoiceStatusResponse(
         enabled=manager.config.enabled,
         stt=VoiceComponentStatus(
@@ -77,17 +89,33 @@ async def voice_status(manager: VoiceManager = Depends(get_voice_manager)) -> Vo
         ),
         tts=VoiceComponentStatus(
             available=tts_available,
-            provider=manager.config.tts_provider,
-            model=(
-                str(manager.config.tts_model_path or manager.config.qwen_tts_model_dir)
-                if tts_available
-                else None
-            ),
+            provider=active,
+            model=model if tts_available else None,
             detail=tts_detail,
         ),
         max_recording_seconds=manager.config.max_recording_seconds,
         max_upload_mb=manager.config.max_upload_bytes // (1024 * 1024),
+        tts_providers=options,
+        selected_tts_provider=active,
     )
+
+
+@router.get("/status", response_model=VoiceStatusResponse)
+async def voice_status(manager: VoiceManager = Depends(get_voice_manager)) -> VoiceStatusResponse:
+    return await _voice_status_response(manager)
+
+
+@router.post("/provider", response_model=VoiceStatusResponse)
+async def select_tts_provider(
+    payload: VoiceProviderSelectRequest,
+    manager: VoiceManager = Depends(get_voice_manager),
+) -> VoiceStatusResponse:
+    """Переключает активный TTS между реально доступными движками."""
+    try:
+        await manager.select_tts_provider(payload.provider)
+    except VoiceError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return await _voice_status_response(manager)
 
 
 @router.post("/transcribe", response_model=TranscriptionResponse)

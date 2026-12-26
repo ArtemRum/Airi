@@ -16,7 +16,7 @@ from companion.persona.policies import (
     PERSONA_CONTEXT_PREFERENCES_MAX_CHARS,
     TRAITS,
 )
-from companion.setup.capabilities import CAPABILITIES_BY_ID, STATUS_LABELS
+from companion.setup.capabilities import CAPABILITIES_BY_ID, STATUS_LABELS, capability_statuses
 from companion.setup.catalog import (
     AUTONOMY_LABELS,
     BOUNDARY_LABELS,
@@ -357,8 +357,10 @@ def build_desired_capabilities(
 
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
+    statuses = capability_statuses([cap_id for cap_id, _, _ in requested])
     for cap_id, source, is_priority in requested:
-        if cap_id in seen or cap_id not in CAPABILITIES_BY_ID:
+        status = statuses.get(cap_id)
+        if cap_id in seen or status is None:
             continue
         seen.add(cap_id)
         cap = CAPABILITIES_BY_ID[cap_id]
@@ -366,14 +368,14 @@ def build_desired_capabilities(
             {
                 "id": cap.id,
                 "name": cap.name,
-                "status": cap.status,
-                "status_label": STATUS_LABELS[cap.status],
+                "status": status,
+                "status_label": STATUS_LABELS[status],
                 "priority": is_priority,
                 "source": source,
                 "grants_permission": False,
             }
         )
-        if cap.status != "available":
+        if status != "available":
             limitations.append(
                 f"«{cap.name}»: {cap.availability} (пожелание сохранено, не активировано)."
             )

@@ -13,8 +13,14 @@ from companion.voice.providers.tts_protocol import AudioChunk
 class QwenTTSProvider:
     """Получает PCM16 из native runtime по HTTP chunked transfer без буферизации WAV."""
 
-    def __init__(self, config: VoiceConfig, client: httpx.AsyncClient | None = None) -> None:
-        if not config.enabled or config.tts_provider != "qwen3_tts":
+    def __init__(
+        self,
+        config: VoiceConfig,
+        client: httpx.AsyncClient | None = None,
+        *,
+        provider_name: str | None = None,
+    ) -> None:
+        if not config.enabled or config.tts_provider != (provider_name or "qwen3_tts"):
             raise QwenTTSNotConfiguredError("TTS выключен или выбран другой провайдер.")
         self._config = config
         self._client = client or httpx.AsyncClient(

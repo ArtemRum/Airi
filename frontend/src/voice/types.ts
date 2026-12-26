@@ -13,12 +13,23 @@ export interface VoiceComponentStatus {
   detail: string | null
 }
 
+export type TTSProviderId = 'qwen3_tts' | 'piper'
+
+export interface VoiceProviderOption {
+  id: TTSProviderId
+  name: string
+  available: boolean
+  detail: string | null
+}
+
 export interface VoiceStatus {
   enabled: boolean
   stt: VoiceComponentStatus
   tts: VoiceComponentStatus
   max_recording_seconds: number
   max_upload_mb: number
+  tts_providers?: VoiceProviderOption[]
+  selected_tts_provider?: TTSProviderId | null
 }
 
 export interface TranscriptionResult {
@@ -63,4 +74,12 @@ export interface VoiceProfilesResponse {
 
 export interface VoiceProfileCreatedResponse extends VoiceProfileOption {
   description: string
+}
+
+export interface VoiceMetrics {
+  enabled?: boolean
+  counters?: Record<string, number>
+  last?: Record<string, unknown> | null
+  profile_id?: string
+  fillers?: Record<string, unknown>
 }

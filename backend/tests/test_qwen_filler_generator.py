@@ -58,7 +58,10 @@ def configure_runtime(monkeypatch, tmp_path: Path):
         encoding="utf-8",
     )
     fake_talker = FakeTalker()
-    fake_voice_ref = SimpleNamespace(ref_spk_emb=np.zeros((1,), dtype=np.float32), ref_codes=np.zeros((1,), dtype=np.int32))
+    fake_voice_ref = SimpleNamespace(
+        ref_spk_emb=np.zeros((1,), dtype=np.float32),
+        ref_codes=np.zeros((1,), dtype=np.int32),
+    )
 
     monkeypatch.setattr(qwen_ggml_service, "PROFILE_DIR", profiles)
     monkeypatch.setattr(qwen_ggml_service, "FILLER_DIR", fillers)
@@ -144,7 +147,9 @@ def test_catalog_edit_invalidates_only_the_changed_phrase(monkeypatch, tmp_path:
     assert (profile_dir / "hesitation_loop.wav").read_bytes() == untouched_audio
 
 
-def test_idle_generator_distributes_work_between_voice_profiles(monkeypatch, tmp_path: Path) -> None:
+def test_idle_generator_distributes_work_between_voice_profiles(
+    monkeypatch, tmp_path: Path
+) -> None:
     fillers, talker = configure_runtime(monkeypatch, tmp_path)
     profiles = tmp_path / "profiles"
     make_profile(profiles, "standard", "Стандартный голос")
@@ -162,7 +167,9 @@ def test_invalid_existing_wav_is_regenerated(monkeypatch, tmp_path: Path) -> Non
     fillers, talker = configure_runtime(monkeypatch, tmp_path)
     profile_dir = fillers / "custom-voice"
     profile_dir.mkdir(parents=True)
-    (profile_dir / "thinking_loop.wav").write_bytes(b"not a wav file with enough bytes to look plausible")
+    (profile_dir / "thinking_loop.wav").write_bytes(
+        b"not a wav file with enough bytes to look plausible"
+    )
 
     result = qwen_ggml_service._generate_next_filler()
 

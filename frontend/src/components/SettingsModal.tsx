@@ -4,7 +4,12 @@ import type { ReactNode } from 'react'
 import { api } from '../api/client'
 import { Icon } from './Icon'
 import type { VoiceInputController } from '../voice/hooks/useVoiceInput'
-import type { VoiceProfileOption } from '../voice/types'
+import type {
+  TTSProviderId,
+  VoiceMetrics,
+  VoiceProfileOption,
+  VoiceProviderOption,
+} from '../voice/types'
 import { useChatStore } from '../stores/useChatStore'
 import { useSetupStore } from '../stores/useSetupStore'
 import { PersonaSettings } from './PersonaSettings'
@@ -26,6 +31,8 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
   const profile = useChatStore((state) => state.profile)
   const saveProfile = useChatStore((state) => state.saveProfile)
   const voiceStatus = useChatStore((state) => state.voiceStatus)
+  const selectTtsProvider = useChatStore((state) => state.selectTtsProvider)
+  const refreshVoiceStatus = useChatStore((state) => state.refreshVoiceStatus)
   const voiceSettings = useChatStore((state) => state.voiceSettings)
   const setVoiceSettings = useChatStore((state) => state.setVoiceSettings)
   const responseMode = useChatStore((state) => state.responseMode)
@@ -51,7 +58,22 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
   const [savingVoiceProfile, setSavingVoiceProfile] = useState(false)
   const [voiceCreationError, setVoiceCreationError] = useState<string | null>(null)
   const [voiceCreationNotice, setVoiceCreationNotice] = useState<string | null>(null)
-  const canDesignVoice = voiceStatus?.tts.available === true && voiceStatus.tts.provider === 'qwen3_tts'
+  const [providerBusy, setProviderBusy] = useState(false)
+  const [providerError, setProviderError] = useState<string | null>(null)
+  const [speechMetrics, setSpeechMetrics] = useState<VoiceMetrics | null>(null)
+  const activeProvider = voiceStatus?.tts.provider ?? null
+  const isQwen = activeProvider === 'qwen3_tts'
+  const canDesignVoice = isQwen && voiceStatus?.tts.available === true
+  const providerOptions: VoiceProviderOption[] = voiceStatus?.tts_providers ?? (
+    activeProvider
+      ? [{
+          id: activeProvider as TTSProviderId,
+          name: activeProvider === 'piper' ? 'Piper (женский голос)' : 'Qwen3-TTS',
+          available: voiceStatus?.tts.available === true,
+          detail: null,
+        }]
+      : []
+  )
 
   useEffect(() => {
     if (!open || !profile) return
@@ -91,7 +113,40 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
     }
   }, [open, setVoiceSettings, voiceSettings.profile_id])
 
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void api
+      .voiceMetrics()
+      .then((metrics) => {
+        if (!cancelled) setSpeechMetrics(metrics)
+      })
+      .catch(() => {
+        if (!cancelled) setSpeechMetrics(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+
   if (!open || !profile) return null
+
+  async function chooseProvider(provider: TTSProviderId) {
+    if (provider === activeProvider) return
+    setProviderBusy(true)
+    setProviderError(null)
+    try {
+      await selectTtsProvider(provider)
+      setVoiceCreationError(null)
+      setVoiceCreationNotice(null)
+      setDesignSample(null)
+    } catch (error) {
+      setProviderError(error instanceof Error ? error.message : 'Не удалось переключить TTS.')
+      await refreshVoiceStatus().catch(() => undefined)
+    } finally {
+      setProviderBusy(false)
+    }
+  }
 
   async function save() {
     setBusy(true)
@@ -296,6 +351,33 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
 
           <Section title="Голос">
             <label className="block text-xs text-slate-400">
+              Движок TTS
+              <select
+                aria-label="Движок TTS"
+                value={activeProvider ?? ''}
+                onChange={(event) => void chooseProvider(event.target.value as TTSProviderId)}
+                disabled={providerBusy || providerOptions.length === 0}
+                className="mt-1 w-full rounded-lg border border-white/10 bg-[#0b0d12] px-2.5 py-1.5 text-sm text-slate-100 disabled:opacity-50"
+              >
+                {providerOptions.map((item) => (
+                  <option key={item.id} value={item.id} disabled={!item.available}>
+                    {item.name}{item.available ? '' : ' (недоступен)'}
+                  </option>
+                ))}
+              </select>
+              {providerError && (
+                <span role="alert" className="mt-1 block text-[10px] text-rose-300">{providerError}</span>
+              )}
+            </label>
+            {!isQwen && activeProvider === 'piper' && (
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                Piper использует фиксированный женский голос (ru_RU-irina-medium). Выбор характера
+                звучания и профилей доступен только для Qwen3-TTS.
+              </p>
+            )}
+            {isQwen ? (
+            <>
+            <label className="block text-xs text-slate-400">
               Описание голоса для VoiceDesign
               <textarea
                 value={voice}
@@ -407,10 +489,19 @@ export function SettingsModal({ input }: { input: VoiceInputController }) {
               когда будешь создавать и прослушивать новый эталон VoiceDesign; само по себе оно не
               меняет уже сохранённый голос.
             </p>
+            </>
+            ) : null}
             <div className="text-[11px] text-slate-500">
               Движок: <span className="text-slate-300">{voiceStatus?.tts.provider ?? 'неизвестен'}</span>
               {' · '}модель: <span className="text-slate-300">{voiceStatus?.tts.model ?? 'не загружена'}</span>
             </div>
+            {speechMetrics?.counters && (
+              <div className="text-[11px] text-slate-500">
+                Ответов: {speechMetrics.counters.responses ?? 0}
+                {' · '}вставок: {speechMetrics.counters.fillers_played ?? 0}
+                {' · '}пропусков вставок: {speechMetrics.counters.fillers_skipped ?? 0}
+              </div>
+            )}
             <label className="flex items-center gap-2 text-xs text-slate-400">
               <span className="w-20">Скорость (Base)</span>
               <input

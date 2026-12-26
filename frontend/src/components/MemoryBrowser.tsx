@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { Icon } from './Icon'
 import { useMemoryStore, type MemoryTab } from '../stores/useMemoryStore'
+import { useChatStore } from '../stores/useChatStore'
 import type { MemoryCreatePayload, MemoryItem, MemoryUpdatePayload } from '../memory/types'
 
 const RELATION_TYPES = [
@@ -52,6 +53,7 @@ function KindLabel({ item }: { item: MemoryItem }) {
 
 export function MemoryBrowser() {
   const store = useMemoryStore()
+  const activeSessionId = useChatStore((state) => state.activeSessionId)
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [importance, setImportance] = useState(0.5)
@@ -118,6 +120,11 @@ export function MemoryBrowser() {
     }
   }
 
+  const forgetAll = async () => {
+    if (!window.confirm('Удалить всю память? Это действие нельзя отменить.')) return
+    await store.forgetAll()
+  }
+
   const exportData = async () => {
     const data = await store.exportMemory()
     if (!data) return
@@ -169,6 +176,16 @@ export function MemoryBrowser() {
           <button
             type="button"
             className={secondary}
+            onClick={() =>
+              activeSessionId && void store.previewContext(activeSessionId, store.query)
+            }
+            disabled={!store.query.trim() || !activeSessionId || store.contextLoading}
+          >
+            {store.contextLoading ? 'Контекст…' : 'Контекст'}
+          </button>
+          <button
+            type="button"
+            className={secondary}
             onClick={() => void store.consolidate()}
             disabled={store.busy}
           >
@@ -189,6 +206,14 @@ export function MemoryBrowser() {
             disabled={store.busy}
           >
             Импорт
+          </button>
+          <button
+            type="button"
+            className={secondary}
+            onClick={() => void forgetAll()}
+            disabled={store.busy}
+          >
+            Очистить всё
           </button>
           <input
             ref={importInputRef}
@@ -517,6 +542,67 @@ export function MemoryBrowser() {
           </div>
         )}
 
+        {store.contextPreview && (
+          <div
+            role="region"
+            aria-label="Предпросмотр контекста памяти"
+            className="border-t border-indigo-400/15 bg-indigo-400/[0.05] px-4 py-3"
+          >
+            <div className="flex items-center gap-2">
+              <p className="flex-1 text-xs text-slate-200">
+                Контекст для «{store.contextPreview.query}»: записей{' '}
+                {store.contextPreview.items.length}, токенов ~{store.contextPreview.estimated_tokens}{' '}
+                из {store.contextPreview.token_budget}.
+              </p>
+              <button
+                type="button"
+                className={secondary}
+                onClick={store.clearContextPreview}
+              >
+                Закрыть контекст
+              </button>
+            </div>
+            <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap rounded-lg bg-black/30 p-2 text-[11px] text-slate-300">
+              {store.contextPreview.prompt_block || 'Контекст пуст.'}
+            </pre>
+          </div>
+        )}
+
+        {store.tab === 'overview' && (store.audit.length > 0 || store.runs.length > 0) && (
+          <div className="border-t border-white/[0.06] px-4 py-3">
+            <div className="grid gap-3 md:grid-cols-2">
+              {store.audit.length > 0 && (
+                <div>
+                  <h3 className="text-[11px] uppercase tracking-widest text-slate-500">
+                    Журнал памяти
+                  </h3>
+                  <ul className="mt-1 space-y-0.5 text-[11px] text-slate-400">
+                    {store.audit.slice(0, 5).map((entry) => (
+                      <li key={entry.id}>
+                        {entry.action} · {entry.actor} · {entry.created_at.slice(0, 19)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {store.runs.length > 0 && (
+                <div>
+                  <h3 className="text-[11px] uppercase tracking-widest text-slate-500">
+                    Прогоны консолидации
+                  </h3>
+                  <ul className="mt-1 space-y-0.5 text-[11px] text-slate-400">
+                    {store.runs.slice(0, 5).map((run) => (
+                      <li key={run.id}>
+                        {run.status} · {run.started_at.slice(0, 19)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {store.importPreview && (
           <div
             role="region"
@@ -578,6 +664,22 @@ export function MemoryBrowser() {
               disabled={store.diagnosticsLoading}
             >
               {store.diagnosticsLoading ? 'Обновляем…' : 'Обновить'}
+            </button>
+            <button
+              type="button"
+              className={secondary}
+              onClick={() => void store.reindex()}
+              disabled={store.busy}
+            >
+              Переиндексировать
+            </button>
+            <button
+              type="button"
+              className={secondary}
+              onClick={() => void store.runConsolidation()}
+              disabled={store.busy}
+            >
+              Консолидация сейчас
             </button>
           </div>
         </div>

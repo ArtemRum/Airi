@@ -73,12 +73,12 @@ class SegmentSpeech:
         }
 
 
-def safe_delivery(value: object) -> Delivery:
-    return value if isinstance(value, str) and value in DELIVERIES else "normal"  # type: ignore[return-value]
+def safe_delivery(value: object, default: Delivery = "normal") -> Delivery:
+    return value if isinstance(value, str) and value in DELIVERIES else default  # type: ignore[return-value]
 
 
-def safe_pause_kind(value: object) -> PauseKind:
-    return value if isinstance(value, str) and value in PAUSE_KINDS else "none"  # type: ignore[return-value]
+def safe_pause_kind(value: object, default: PauseKind = "none") -> PauseKind:
+    return value if isinstance(value, str) and value in PAUSE_KINDS else default  # type: ignore[return-value]
 
 
 def plan_speech(
@@ -89,13 +89,9 @@ def plan_speech(
     pause_after_ms: object = None,
 ) -> SegmentSpeech:
     """Строит корректные метаданные; некорректные значения от LLM не ломают речь."""
-    explicit_delivery = (
-        delivery if isinstance(delivery, str) and delivery in DELIVERIES else None
-    )
-    chosen = explicit_delivery or DELIVERY_BY_EMOTION.get(emotion, "normal")
+    chosen = safe_delivery(delivery, DELIVERY_BY_EMOTION.get(emotion, "normal"))
     default_kind, default_ms = DEFAULT_PAUSES[chosen]
-    explicit_pause = pause_kind if isinstance(pause_kind, str) and pause_kind in PAUSE_KINDS else None
-    kind = explicit_pause or default_kind
+    kind = safe_pause_kind(pause_kind, default_kind)
     if isinstance(pause_after_ms, bool) or not isinstance(pause_after_ms, (int, float)):
         ms = default_ms
     else:

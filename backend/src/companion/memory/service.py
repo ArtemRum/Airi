@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import re
+import time
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -716,6 +717,13 @@ class MemoryService:
     async def consolidate(self) -> dict[str, Any]:
         return await self._consolidator.consolidate()
 
+    async def enqueue_consolidation(self) -> dict[str, Any]:
+        """Ставит консолидацию в фоновую очередь по ручному запросу."""
+        job = await self._store.enqueue(
+            "consolidate", {}, key=f"manual:{int(time.time())}"
+        )
+        return {"job_id": str(job.id), "status": job.status}
+
     async def check_prospective(self) -> dict[str, int]:
         stats = {"due": 0, "expired": 0}
         now = utcnow()
@@ -917,7 +925,12 @@ class MemoryService:
                     )
                     stats["relations"] += 1
                 except Exception:
-                    pass
+                    logger.warning(
+                        "Не удалось импортировать связь %s -> %s",
+                        source,
+                        target,
+                        exc_info=True,
+                    )
         return stats
 
     async def forget_all(self) -> int:
@@ -929,32 +942,3 @@ class MemoryService:
         await self._store.audit("purge_all", actor="user", detail={"count": count})
         return count
 
-    # --- Обратная совместимость этапа I ------------------------------------
-
-    async def capture_turn(
-        self,
-        *,
-        session_id: uuid.UUID,
-        user_message_id: uuid.UUID,
-        assistant_message_id: uuid.UUID,
-        user_content: str,
-        assistant_content: str,
-        model: str | None = None,
-    ) -> MemoryItemRead | None:
-        """Устаревший синхронный захват; оставлен для совместимости вызовов."""
-        if not self._settings.memory_capture_enabled:
-            return None
-        turn = type(
-            "Turn",
-            (),
-            {
-                "user_content": user_content,
-                "assistant_content": assistant_content,
-                "response_mode": "text",
-                "created_at": utcnow(),
-                "session_id": session_id,
-                "user_message_id": user_message_id,
-                "assistant_message_id": assistant_message_id,
-            },
-        )()
-        return await self._create_episode(turn)

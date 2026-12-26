@@ -1,5 +1,6 @@
 """Жизненный цикл голосовых провайдеров и локальных аудиоресурсов."""
 
+import asyncio
 import re
 import time
 
@@ -16,6 +17,11 @@ from companion.voice.speech.library import DEFAULT_PHRASES_FILE, FillerLibrary
 from companion.voice.speech.metrics import SpeechMetrics
 
 _PROFILE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+TTS_PROVIDER_NAMES = {
+    "qwen3_tts": "Qwen3-TTS (настраиваемый характер)",
+    "piper": "Piper (женский голос)",
+}
+TTS_PROVIDER_ORDER = ("qwen3_tts", "piper")
 
 
 class VoiceManager:
@@ -32,6 +38,9 @@ class VoiceManager:
         self._filler_libraries: dict[str, FillerLibrary] = {}
         self._active_operations = 0
         self._last_activity = time.monotonic()
+        self._tts_registry: dict[str, TTSProvider] = {}
+        self._tts_errors: dict[str, str] = {}
+        self._active_tts_provider: str | None = None
 
         if not self.config.enabled:
             self.stt_error = "Голосовой режим выключен (VOICE_ENABLED=false)."
@@ -43,16 +52,21 @@ class VoiceManager:
         except VoiceError as exc:
             self.stt_error = str(exc)
 
-        if self.config.tts_provider == "qwen3_tts":
-            try:
-                self.tts = QwenTTSProvider(self.config)
-            except VoiceError as exc:
-                self.tts_error = str(exc)
-        elif self.config.tts_provider == "piper":
-            try:
-                self.tts = PiperTTS(self.config)
-            except VoiceError as exc:
-                self.tts_error = str(exc)
+        if self.config.tts_provider in TTS_PROVIDER_NAMES:
+            for name in TTS_PROVIDER_ORDER:
+                try:
+                    if name == "qwen3_tts":
+                        self._tts_registry[name] = QwenTTSProvider(
+                            self.config, provider_name=name
+                        )
+                    else:
+                        self._tts_registry[name] = PiperTTS(self.config, provider_name=name)
+                except VoiceError as exc:
+                    self._tts_errors[name] = str(exc)
+            selected = self.config.tts_provider
+            self.tts = self._tts_registry.get(selected)
+            self._active_tts_provider = selected if self.tts is not None else None
+            self.tts_error = self._tts_errors.get(selected)
         else:
             self.tts_error = f"Неизвестный TTS-провайдер: {self.config.tts_provider}"
 
@@ -79,17 +93,71 @@ class VoiceManager:
         return library
 
     @property
-    def filler_library(self) -> FillerLibrary:
-        """Backward-compatible default library used by the metrics endpoint/tests."""
-        return self.get_filler_library("standard")
-
-    @property
     def stt_ready(self) -> bool:
         return self.stt is not None
 
     @property
-    def tts_ready(self) -> bool:
-        return self.tts is not None
+    def active_tts_provider(self) -> str | None:
+        return self._active_tts_provider
+
+    async def tts_provider_options(self) -> list[dict[str, object]]:
+        """Доступные TTS-движки с актуальным статусом готовности."""
+        providers = []
+        for name in TTS_PROVIDER_ORDER:
+            provider = self._tts_registry.get(name)
+            if provider is None and self._active_tts_provider == name and self.tts is not None:
+                provider = self.tts  # подмена в тестах
+            providers.append(provider)
+        checks = await asyncio.gather(
+            *[
+                provider.health_check() if provider is not None else asyncio.sleep(0, result=False)
+                for provider in providers
+            ],
+            return_exceptions=True,
+        )
+        options: list[dict[str, object]] = []
+        for name, provider, checked in zip(TTS_PROVIDER_ORDER, providers, checks):
+            available = False
+            detail: str | None = None
+            if provider is None:
+                detail = self._tts_errors.get(name, "TTS не настроен.")
+            elif isinstance(checked, BaseException):
+                detail = str(checked)
+            else:
+                available = bool(checked)
+                if not available:
+                    detail = (
+                        "Локальный Qwen3-TTS runtime недоступен."
+                        if name == "qwen3_tts"
+                        else "Модель Piper не загружена."
+                    )
+            options.append(
+                {
+                    "id": name,
+                    "name": TTS_PROVIDER_NAMES[name],
+                    "available": available,
+                    "detail": detail,
+                }
+            )
+        return options
+
+    async def select_tts_provider(self, name: str) -> str:
+        """Переключает активный TTS только на реально готовый провайдер."""
+        if name not in TTS_PROVIDER_NAMES:
+            raise VoiceError(f"Неизвестный TTS-провайдер: {name}")
+        provider = self._tts_registry.get(name)
+        if provider is None:
+            raise VoiceError(self._tts_errors.get(name, "TTS не настроен."))
+        if not await provider.health_check():
+            raise VoiceError(
+                "Локальный Qwen3-TTS runtime недоступен."
+                if name == "qwen3_tts"
+                else "Модель Piper не загружена."
+            )
+        self.tts = provider
+        self._active_tts_provider = name
+        self.tts_error = None
+        return name
 
     def begin_activity(self) -> None:
         self._active_operations += 1
@@ -107,9 +175,14 @@ class VoiceManager:
         return self._active_operations == 0 and time.monotonic() - self._last_activity >= seconds
 
     async def aclose(self) -> None:
+        for provider in list(self._tts_registry.values()):
+            if hasattr(provider, "aclose"):
+                await provider.aclose()
+        if self.tts is not None and self.tts not in self._tts_registry.values():
+            if hasattr(self.tts, "aclose"):
+                await self.tts.aclose()
         if self.stt is not None:
             await self.stt.aclose()
-        if self.tts is not None:
-            await self.tts.aclose()
+        self._tts_registry.clear()
         self.stt = None
         self.tts = None

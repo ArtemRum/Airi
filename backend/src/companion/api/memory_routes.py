@@ -1,12 +1,10 @@
 """REST-управление памятью: просмотр, поиск, исправление, удаление, связи."""
 
-import time
 import uuid
 
 from fastapi import APIRouter, Depends, Query, status
 
-from companion.api.deps import get_database, get_memory_service, get_resource_coordinator
-from companion.db.session import Database
+from companion.api.deps import get_memory_service, get_resource_coordinator
 from companion.memory.errors import MemoryNotFoundError
 from companion.memory.service import MemoryService
 from companion.resources.coordinator import (
@@ -185,14 +183,9 @@ async def diagnostics(
 
 @router.post("/consolidations", response_model=MemoryActionResult)
 async def start_consolidation(
-    database: Database = Depends(get_database),
+    memory: MemoryService = Depends(get_memory_service),
 ) -> MemoryActionResult:
-    from companion.memory.store import MemoryStore
-
-    job = await MemoryStore(database).enqueue(
-        "consolidate", {}, key=f"manual:{int(time.time())}"
-    )
-    return MemoryActionResult(detail={"job_id": str(job.id), "status": job.status})
+    return MemoryActionResult(detail=await memory.enqueue_consolidation())
 
 
 @router.post("/consolidations/run", response_model=MemoryActionResult)

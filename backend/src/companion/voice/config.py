@@ -5,6 +5,9 @@ from pathlib import Path
 
 from companion.core.config import Settings
 
+# Женский русский голос Piper по умолчанию (Irina, medium).
+DEFAULT_PIPER_MODEL = "data/models/voice/ru_RU-irina-medium.onnx"
+
 
 @dataclass(frozen=True)
 class VoiceConfig:
@@ -47,12 +50,17 @@ class VoiceConfig:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "VoiceConfig":
-        model_path = Path(settings.tts_model_path) if settings.tts_model_path else None
+        backend_root = Path(__file__).resolve().parents[3]
+        if settings.tts_model_path:
+            model_path = Path(settings.tts_model_path).expanduser()
+            if not model_path.is_absolute():
+                model_path = (backend_root / model_path).resolve()
+        else:
+            model_path = (backend_root / DEFAULT_PIPER_MODEL).resolve()
         filler_dir = Path(settings.speech_filler_dir).expanduser()
         if not filler_dir.is_absolute():
             # Speech paths in backend/.env are relative to the backend project root,
             # regardless of whether uvicorn was launched from backend/ or repository root.
-            backend_root = Path(__file__).resolve().parents[3]
             filler_dir = (backend_root / filler_dir).resolve()
         return cls(
             enabled=settings.voice_enabled,
@@ -63,7 +71,11 @@ class VoiceConfig:
             stt_sample_rate=settings.stt_sample_rate,
             tts_provider=settings.tts_provider,
             tts_model_path=model_path,
-            tts_voice_name=settings.tts_voice_name,
+            tts_voice_name=(
+                settings.tts_voice_name.strip()
+                if settings.tts_voice_name.strip() not in ("", "default")
+                else "standard"
+            ),
             qwen_tts_service_url=settings.qwen_tts_service_url.rstrip("/"),
             qwen_tts_model_dir=Path(settings.qwen_tts_model_dir),
             qwen_tts_language=settings.qwen_tts_language,
@@ -89,8 +101,16 @@ class VoiceConfig:
             speech_metrics_enabled=settings.speech_metrics_enabled,
             speech_filler_pregen_enabled=settings.speech_filler_pregen_enabled,
             speech_filler_pregen_idle_seconds=max(10, settings.speech_filler_pregen_idle_seconds),
-            speech_filler_pregen_interval_seconds=max(2, settings.speech_filler_pregen_interval_seconds),
-            speech_filler_pregen_min_free_memory_mb=max(512, settings.speech_filler_pregen_min_free_memory_mb),
-            speech_filler_pregen_max_load_per_cpu=max(0.1, min(2.0, settings.speech_filler_pregen_max_load_per_cpu)),
-            speech_filler_pregen_max_gpu_load_percent=max(0, min(100, settings.speech_filler_pregen_max_gpu_load_percent)),
+            speech_filler_pregen_interval_seconds=max(
+                2, settings.speech_filler_pregen_interval_seconds
+            ),
+            speech_filler_pregen_min_free_memory_mb=max(
+                512, settings.speech_filler_pregen_min_free_memory_mb
+            ),
+            speech_filler_pregen_max_load_per_cpu=max(
+                0.1, min(2.0, settings.speech_filler_pregen_max_load_per_cpu)
+            ),
+            speech_filler_pregen_max_gpu_load_percent=max(
+                0, min(100, settings.speech_filler_pregen_max_gpu_load_percent)
+            ),
         )

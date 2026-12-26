@@ -52,10 +52,14 @@ class FakeVoiceProfileTTS:
         return {"id": "custom-a1b2c3d4", "name": "Мой голос"}
 
 
-async def test_voice_design_preview_returns_wav(settings: Settings, voice_manager: VoiceManager) -> None:
+async def test_voice_design_preview_returns_wav(
+    settings: Settings, voice_manager: VoiceManager
+) -> None:
     voice_manager.tts = FakeVoiceProfileTTS()  # type: ignore[assignment]
     app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
         response = await client.post(
             "/api/v1/voice/design/preview",
             json={"text": "Привет!", "instruct": "Мягкий голос."},
@@ -74,7 +78,9 @@ async def test_create_voice_profile_uses_uploaded_approved_sample(
 ) -> None:
     voice_manager.tts = FakeVoiceProfileTTS()  # type: ignore[assignment]
     app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
         response = await client.post(
             "/api/v1/voice/profiles",
             data={
