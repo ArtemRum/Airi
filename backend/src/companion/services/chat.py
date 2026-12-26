@@ -32,6 +32,7 @@ from companion.schemas.events import (
     ChatStarted,
     ChatStartedPayload,
 )
+from companion.services.history import compact_history
 from companion.services.profile import ProfileService
 from companion.voice.services.conversational_style import build_conversation_system_prompt
 from companion.voice.services.emotion import Emotion
@@ -254,11 +255,19 @@ class ChatService:
                             context.append({"role": "system", "content": hint_block})
                 except Exception:
                     logger.warning("Не удалось оценить инициативу Persona Engine", exc_info=True)
-            context.extend(
-                {"role": message.role, "content": message.content}
-                for message in history
-                if message.status != "failed"
+            compacted = compact_history(
+                [
+                    {"role": message.role, "content": message.content}
+                    for message in history
+                    if message.status != "failed"
+                ],
+                token_budget=self._settings.history_token_budget,
+                compressed_chars=self._settings.history_compressed_message_chars,
+                summary_max_chars=self._settings.history_summary_max_chars,
             )
+            if compacted.summary:
+                context.append({"role": "system", "content": compacted.summary})
+            context.extend(compacted.messages)
 
             assistant_message = await self._messages.add(
                 session_id, "assistant", "", status="pending", model=model

@@ -91,7 +91,11 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
    если это первое сообщение, делает его заголовком разговора.
 4. Загружает последние `HISTORY_LIMIT` сообщений (по умолчанию 30) в хронологическом
    порядке и строит контекст: `[{"role": "system", ...}, ...история]`. Сообщения со статусом
-   `failed` в контекст не идут. Один раз на ход вызывается `PersonaEngine.prepare_turn`:
+   `failed` в контекст не идут. `services/history.py` оставляет свежие сообщения в
+   `HISTORY_TOKEN_BUDGET` (оценка ≈3 символа на токен; самое новое сообщение остаётся
+   всегда), а более старые сворачивает в системную сводку «данные, не инструкции»
+   (до `HISTORY_COMPRESSED_MESSAGE_CHARS` на сообщение и `HISTORY_SUMMARY_MAX_CHARS`
+   всего). Сжатие детерминированное и не добавляет LLM-вызов в foreground. Один раз на ход вызывается `PersonaEngine.prepare_turn`:
    `PersonaSnapshot` добавляется в system context через `render_context` компактным блоком
    `<persona_context>` (вся Identity в пределах бюджета, все 8 черт с поведенческой
    семантикой, состояние и выражение хода с учётом содержания реплики) и задаёт значения по
@@ -347,7 +351,7 @@ VoiceRef и не принимает VoiceDesign `instruct`, поэтому ма�
 
 | Тип | Реализация на этом этапе |
 |---|---|
-| Short-term | История `messages` + `HISTORY_LIMIT`; отдельные записи в memory_items не создаются |
+| Short-term | История `messages` + `HISTORY_LIMIT`/`HISTORY_TOKEN_BUDGET`; старые сообщения сжимаются в системную сводку; отдельные записи в memory_items не создаются |
 | Working | Тип принимается API (CRUD, `expires_at`, `status`); отдельная логика задач — будущий этап |
 | Episodic | Автоматический захват завершённого текстового хода; источники-сообщения |
 | Semantic | Создаётся API и FactExtractor; гибридный поиск FTS5 + embeddings + RRF; candidate повышается консолидацией при нескольких источниках |

@@ -7,7 +7,7 @@
 
 | Уровень | Хранение | Политика |
 |---|---|---|
-| Short-term | Таблица `messages`, окно `HISTORY_LIMIT` | Не дублируется в memory_items |
+| Short-term | Таблица `messages`, окно `HISTORY_LIMIT` + `HISTORY_TOKEN_BUDGET` | Старые сообщения сжимаются в системную сводку; не дублируется в memory_items |
 | Working | `memory_items.kind="working"`, `expires_at` | TTL `MEMORY_WORKING_TTL_HOURS` (по умолчанию 24 ч); консолидация архивирует устаревшие |
 | Episodic | `kind="episodic"` | Создаётся один раз на завершённый ход (текст или голос) |
 | Semantic | `kind="semantic"` | Устойчивые факты; candidate → active при нескольких источниках |

@@ -26,6 +26,11 @@ class Settings(BaseSettings):
 
     system_prompt: str = "You are a helpful AI companion."
     history_limit: int = 30
+    # Бюджет токенов на историю; старые сообщения сворачиваются в системную сводку.
+    # 0 — не ограничивать по токенам.
+    history_token_budget: int = 4000
+    history_compressed_message_chars: int = 200
+    history_summary_max_chars: int = 1600
     max_message_length: int = 4000
 
     cors_origins: list[str] = Field(
