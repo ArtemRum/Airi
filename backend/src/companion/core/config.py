@@ -136,6 +136,14 @@ class Settings(BaseSettings):
     memory_consolidation_interval_seconds: int = 3600
     memory_prospective_check_interval: int = 300
 
+    # LLM-подтверждение нечётких дубликатов во время консолидации
+    memory_consolidation_llm_dedup_enabled: bool = True
+    memory_consolidation_llm_dedup_model: str = ""  # пусто — chat-модель из Ollama
+    memory_consolidation_llm_dedup_timeout: float = 30.0
+    memory_consolidation_llm_dedup_min_similarity: float = 0.45
+    memory_consolidation_llm_dedup_max_pairs: int = 5
+    memory_consolidation_llm_dedup_min_confidence: float = 0.8
+
 
 @lru_cache
 def get_settings() -> Settings:

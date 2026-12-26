@@ -101,7 +101,13 @@ class MemoryService:
         self._retriever = retriever or HybridRetriever(
             self._repository, self._store, settings, embeddings
         )
-        self._consolidator = Consolidator(self._repository, self._store, self._bus)
+        self._consolidator = Consolidator(
+            self._repository,
+            self._store,
+            self._bus,
+            provider=provider,
+            settings=settings,
+        )
 
     # --- CRUD -------------------------------------------------------------
 

@@ -142,6 +142,18 @@ FTS5 восстанавливается `fts_rebuild()` (перестраива�
 Повторное извлечение того же факта из другой сессии теперь реально накапливает источники
 у keeper, поэтому `candidate → active` достижим без ручного редактирования.
 
+Нечёткие дубликаты (`semantic`/`procedural` одного типа) ищутся по лексическому сходству
+слов (Jaccard, порог `MEMORY_CONSOLIDATION_LLM_DEDUP_MIN_SIMILARITY`), затем пара
+сравнивается через локальный `LLMProvider`: модель возвращает строгий JSON
+`{same_fact, confidence}`, проверяемый Pydantic. Слияние происходит только при
+`same_fact=true` и `confidence >= MEMORY_CONSOLIDATION_LLM_DEDUP_MIN_CONFIDENCE`;
+источники переносятся keeper, запись помечается `superseded` со связью `supersedes`,
+в статистике растут `llm_compared` и `llm_duplicates`. Ошибка или недоступность LLM
+не ломает консолидацию и не сливает записи. Число пар за проход ограничено
+`MEMORY_CONSOLIDATION_LLM_DEDUP_MAX_PAIRS`, модель —
+`MEMORY_CONSOLIDATION_LLM_DEDUP_MODEL` (пусто — первая chat-модель Ollama).
+Отключается через `MEMORY_CONSOLIDATION_LLM_DEDUP_ENABLED=false`.
+
 ## 6. Prospective Memory
 
 Состояния: `pending`, `active`, `due`, `completed`, `cancelled`, `expired`. Фоновая задача
@@ -186,8 +198,8 @@ lease с восстановлением после перезапуска, де�
 `MEMORY_SEARCH_MAX_RESULTS`, `MEMORY_CORE_MAX_ITEMS`, `MEMORY_JOB_*`
 (`MEMORY_JOB_MAX_ATTEMPTS` теперь учитывается при постановке задач,
 `MEMORY_JOB_MIN_FREE_MEMORY_MB` задаёт порог свободной RAM для фонового воркера),
-`MEMORY_CONSOLIDATION_*`, `MEMORY_PROSPECTIVE_CHECK_INTERVAL`.
-Используется существующий `OLLAMA_BASE_URL`.
+`MEMORY_CONSOLIDATION_*` (включая `MEMORY_CONSOLIDATION_LLM_DEDUP_*`),
+`MEMORY_PROSPECTIVE_CHECK_INTERVAL`. Используется существующий `OLLAMA_BASE_URL`.
 
 Airi Setup Wizard (вопрос №6) сохраняет выбранные категории памяти и режим автозахвата
 как пользовательское предпочтение в `setup_state.applied_json.memory_preferences`,
