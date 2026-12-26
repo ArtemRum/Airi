@@ -105,6 +105,10 @@ class Settings(BaseSettings):
     resource_model_lifecycle_enabled: bool = True
     resource_model_idle_unload_seconds: float = 900.0
     resource_model_check_interval_seconds: float = 30.0
+    # Наблюдение RSS/CPU процессов Ollama и Qwen runtime; 0 — бюджет не ограничен
+    resource_process_monitor_enabled: bool = True
+    resource_process_rss_budget_mb: float = 0.0
+    resource_process_cpu_budget_percent: float = 0.0
 
     # Фоновая очередь задач (SQLite, без внешнего брокера)
     memory_job_enabled: bool = True

@@ -31,6 +31,7 @@ from companion.persona.events import PersonaEventBus
 from companion.persona.service import PersonaService
 from companion.resources.coordinator import ResourceCoordinator
 from companion.resources.models import ModelLifecycle
+from companion.resources.system import LinuxProcessProbe
 from companion.services.chat import ChatFlowError, ChatService, SessionNotFoundError
 from companion.services.profile import ProfileService
 from companion.setup.service import SetupService
@@ -58,7 +59,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.provider = provider
 
     coordinator = (
-        ResourceCoordinator(settings) if settings.resource_coordinator_enabled else None
+        ResourceCoordinator(
+            settings,
+            process_probe=(
+                LinuxProcessProbe() if settings.resource_process_monitor_enabled else None
+            ),
+        )
+        if settings.resource_coordinator_enabled
+        else None
     )
     app.state.resource_coordinator = coordinator
 

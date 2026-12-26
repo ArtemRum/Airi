@@ -3,6 +3,7 @@
 import os
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -21,6 +22,117 @@ class SystemResources:
 
 class SystemProbe(Protocol):
     def read(self) -> SystemResources: ...
+
+
+@dataclass(frozen=True)
+class ProcessUsage:
+    """Потребление одного отслеживаемого процесса."""
+
+    role: str
+    pid: int
+    rss_mb: float | None = None
+    cpu_percent: float | None = None
+
+
+class ProcessProbe(Protocol):
+    def read(self) -> list[ProcessUsage]: ...
+
+
+def detect_process_role(argv: list[str], comm: str = "") -> str | None:
+    """Определяет роль процесса по cmdline и имени; чужие процессы игнорируются."""
+    if not argv:
+        return None
+    if any("qwen_ggml_service.py" in arg for arg in argv):
+        return "qwen-tts"
+    first = Path(argv[0]).name.lower()
+    if first.startswith("ollama") or comm.strip().lower().startswith("ollama"):
+        return "ollama"
+    return None
+
+
+def parse_proc_stat(content: str) -> tuple[int, int]:
+    """Возвращает utime и stime из /proc/<pid>/stat с учётом пробелов в comm."""
+    close = content.rfind(")")
+    if close < 0:
+        raise ValueError("Некорректный /proc/<pid>/stat")
+    fields = content[close + 2 :].split()
+    if len(fields) < 13:
+        raise ValueError("Некорректный /proc/<pid>/stat")
+    return int(fields[11]), int(fields[12])
+
+
+class LinuxProcessProbe:
+    """Читает RSS и CPU выбранных процессов из /proc без внешних зависимостей."""
+
+    def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._previous: dict[int, tuple[int, float]] = {}
+
+    def read(self) -> list[ProcessUsage]:
+        proc = Path("/proc")
+        if not proc.is_dir():
+            return []
+        now = self._clock()
+        try:
+            clock_ticks = float(os.sysconf("SC_CLK_TCK"))
+        except (AttributeError, OSError, ValueError):
+            clock_ticks = 100.0
+        usages: list[ProcessUsage] = []
+        seen: set[int] = set()
+        try:
+            entries = list(proc.iterdir())
+        except OSError:
+            return []
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                raw_argv = (entry / "cmdline").read_bytes().decode("utf-8", "replace")
+                argv = [part for part in raw_argv.split("\0") if part]
+                if not argv:
+                    continue
+                comm = (entry / "comm").read_text(encoding="utf-8", errors="replace")
+                role = detect_process_role(argv, comm)
+                if role is None:
+                    continue
+                rss_mb: float | None = None
+                for line in (entry / "status").read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines():
+                    if line.startswith("VmRSS:"):
+                        rss_mb = round(float(line.split()[1]) / 1024.0, 2)
+                        break
+                cpu_percent: float | None = None
+                try:
+                    utime, stime = parse_proc_stat(
+                        (entry / "stat").read_text(encoding="utf-8", errors="replace")
+                    )
+                    ticks = utime + stime
+                    previous = self._previous.get(pid)
+                    if previous is not None and now > previous[1]:
+                        delta = max(0, ticks - previous[0])
+                        cpu_percent = round(
+                            delta / clock_ticks / (now - previous[1]) * 100.0, 2
+                        )
+                    self._previous[pid] = (ticks, now)
+                    seen.add(pid)
+                except (OSError, ValueError, IndexError):
+                    pass
+                usages.append(
+                    ProcessUsage(
+                        role=role,
+                        pid=pid,
+                        rss_mb=rss_mb,
+                        cpu_percent=cpu_percent,
+                    )
+                )
+            except (OSError, ValueError):
+                continue
+        self._previous = {
+            pid: value for pid, value in self._previous.items() if pid in seen
+        }
+        return usages
 
 
 def gpu_load_percent() -> float | None:

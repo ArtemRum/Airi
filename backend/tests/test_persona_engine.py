@@ -40,6 +40,7 @@ def persona_settings(tmp_path: Path) -> Settings:
         system_prompt="Ты — тестовый компаньон.",
         voice_enabled=False,
         resource_model_lifecycle_enabled=False,
+        resource_process_monitor_enabled=False,
     )
 
 

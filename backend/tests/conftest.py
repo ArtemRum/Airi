@@ -21,6 +21,7 @@ def settings(tmp_path: Path) -> Settings:
         health_check_timeout=0.2,
         voice_enabled=False,
         resource_model_lifecycle_enabled=False,
+        resource_process_monitor_enabled=False,
     )
 
 

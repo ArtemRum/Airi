@@ -14,6 +14,13 @@ class OllamaHealth(BaseModel):
     base_url: str
 
 
+class ProcessInfo(BaseModel):
+    role: str
+    pid: int
+    rss_mb: float | None = None
+    cpu_percent: float | None = None
+
+
 class ResourceStatus(BaseModel):
     active: dict[str, int] = Field(default_factory=dict)
     background_kind: str | None = None
@@ -23,6 +30,7 @@ class ResourceStatus(BaseModel):
     blocked_checks: int = 0
     preemptions: int = 0
     waiting: list[str] = Field(default_factory=list)
+    processes: list[ProcessInfo] = Field(default_factory=list)
     last_probe: dict[str, float | None] | None = None
 
 

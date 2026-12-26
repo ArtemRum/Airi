@@ -70,9 +70,12 @@ TTS/STT и интерактивный поиск памяти никогда н�
 `RESOURCE_COORDINATOR_ENABLED=false`. `ModelLifecycle` (`resources/models.py`) наблюдает
 загруженные модели Ollama и Qwen3-TTS, читает память GPU и после полного простоя
 (`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS`, по умолчанию 900 с) выгружает модели; очередь
-памяти и активный диалог выгрузку блокируют. Не реализовано: лимиты CPU/RAM по процессам,
-автоматический VAD-порог; native `_synthesis_lock` TTS runtime остаётся страховкой от гонки
-с генерацией филлеров. Подробности — [ARCHITECTURE.md](ARCHITECTURE.md).
+памяти и активный диалог выгрузку блокируют. `LinuxProcessProbe` читает RSS/CPU процессов
+Ollama и Qwen runtime из `/proc`; при заданных `RESOURCE_PROCESS_RSS_BUDGET_MB` /
+`RESOURCE_PROCESS_CPU_BUDGET_PERCENT` фон не допускается сверх бюджета, foreground бюджет не
+ждёт. Жёсткие лимиты ОС (cgroups/rlimit) не ставятся. Не реализовано: автоматический
+VAD-порог; native `_synthesis_lock` TTS runtime остаётся страховкой от гонки с генерацией
+филлеров. Подробности — [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Full System Validation — исправления (2026-12-25)
 

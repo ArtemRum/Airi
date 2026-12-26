@@ -59,6 +59,9 @@
   (`resources/models.py`) наблюдает загруженные модели Ollama (`/api/ps`) и Qwen3-TTS
   (`/health`) и после полного простоя (`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS`) выгружает их
   (`keep_alive: 0`, runtime `/unload`); очередь памяти и активный диалог выгрузку блокируют.
+  `LinuxProcessProbe` читает RSS/CPU процессов Ollama и Qwen runtime из `/proc`; при заданном
+  `RESOURCE_PROCESS_RSS_BUDGET_MB` / `RESOURCE_PROCESS_CPU_BUDGET_PERCENT` фон не запускается
+  сверх бюджета (ожидающие перепроверяют допуск), foreground бюджет не ждёт.
   Снимок доступен в `/api/v1/health` (`resources`, `models`); `RESOURCE_COORDINATOR_ENABLED=false`
   возвращает прежнее поведение.
 - Airi Setup Wizard — отдельный модуль `companion/setup/` (каталог вопросов, Capability

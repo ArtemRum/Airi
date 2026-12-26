@@ -452,13 +452,21 @@ audit log, экспорт/импорт и WebSocket-события. Индекс
   выполняется, если есть foreground, фоновый слот, ожидающие задачи или готовая очередь
   памяти. Следующий запрос загружает модель заново у провайдера. VRAM/RAM GPU читаются в
   `SystemResources` (`gpu_memory_used_mb`, `gpu_memory_total_mb`) из NVIDIA/DRM, если доступно.
+- `LinuxProcessProbe` (`resources/system.py`) читает `/proc` и находит процессы Ollama
+  (`ollama serve`/`ollama runner`) и Qwen runtime (`qwen_ggml_service.py`), считая RSS и CPU
+  по разнице тиков между опросами. Без `RESOURCE_PROCESS_MONITOR_ENABLED=false` координатор
+  получает процессный probe. Если заданы `RESOURCE_PROCESS_RSS_BUDGET_MB` или
+  `RESOURCE_PROCESS_CPU_BUDGET_PERCENT` (по умолчанию 0 — без бюджета) и суммарное потребление
+  выше порога, фон не допускается (`resources:process-memory` / `resources:process-cpu`),
+  а ожидающие задачи перепроверяют допуск по таймеру. Foreground бюджет не проверяет.
 - Снимок состояния возвращается в `GET /api/v1/health`: `resources` (`background_kind`,
-  `background_priority`, `waiting`, `preemptions`, `blocked_reason`) и `models` (загруженные
-  модели Ollama, флаг и режим Qwen, счётчик выгрузок). При
+  `background_priority`, `waiting`, `preemptions`, `processes`, `blocked_reason`) и `models`
+  (загруженные модели Ollama, флаг и режим Qwen, счётчик выгрузок). При
   `RESOURCE_COORDINATOR_ENABLED=false` координатор не подключается и сохраняется прежнее
-  поведение; `RESOURCE_MODEL_LIFECYCLE_ENABLED=false` отключает только выгрузку моделей.
-  Управление лимитами CPU/RAM по процессам пока не входит в координатор; native
-  `_synthesis_lock` TTS runtime остаётся страховкой от гонки с филлером.
+  поведение; `RESOURCE_MODEL_LIFECYCLE_ENABLED=false` отключает только выгрузку моделей,
+  `RESOURCE_PROCESS_MONITOR_ENABLED=false` — только наблюдение за процессами. Жёсткие
+  лимиты CPU/RAM на уровне ОС (cgroups/rlimit) не ставятся; native `_synthesis_lock` TTS
+  runtime остаётся страховкой от гонки с филлером.
 
 ## Airi Setup Wizard
 

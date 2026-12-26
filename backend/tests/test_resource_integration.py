@@ -35,6 +35,7 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "database_url": f"sqlite+aiosqlite:///{tmp_path / 'resources.db'}",
         "voice_enabled": False,
         "resource_model_lifecycle_enabled": False,
+        "resource_process_monitor_enabled": False,
         "memory_job_poll_interval": 0.01,
     }
     values.update(overrides)

@@ -19,7 +19,13 @@ from enum import StrEnum
 from typing import Any
 
 from companion.core.config import Settings
-from companion.resources.system import LinuxSystemProbe, SystemProbe, SystemResources
+from companion.resources.system import (
+    LinuxSystemProbe,
+    ProcessProbe,
+    ProcessUsage,
+    SystemProbe,
+    SystemResources,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +69,7 @@ class ResourceSnapshot:
     blocked_checks: int = 0
     preemptions: int = 0
     waiting: list[str] = field(default_factory=list)
+    processes: tuple[ProcessUsage, ...] = ()
     last_probe: SystemResources | None = None
 
 
@@ -94,10 +101,18 @@ class ResourceCoordinator:
         *,
         probe: SystemProbe | None = None,
         probe_cache_seconds: float = 2.0,
+        process_probe: ProcessProbe | None = None,
+        processes_cache_seconds: float = 2.0,
+        wait_retry_seconds: float = 1.0,
     ) -> None:
         self._settings = settings
         self._probe = probe or LinuxSystemProbe()
         self._probe_cache_seconds = max(0.0, probe_cache_seconds)
+        self._process_probe = process_probe
+        self._processes_cache_seconds = max(0.0, processes_cache_seconds)
+        self._processes: tuple[ProcessUsage, ...] | None = None
+        self._processes_at: float = 0.0
+        self._wait_retry_seconds = max(0.01, wait_retry_seconds)
         self._active: dict[str, int] = {kind.value: 0 for kind in ActivityKind}
         # Слот проверяется и выставляется без await между ними: в event loop это
         # атомарная операция, у asyncio.Lock нет blocking=False.
@@ -170,7 +185,11 @@ class ResourceCoordinator:
 
     def can_run_now(self) -> bool:
         """Быстрая синхронная проверка перед захватом нового фонового слота."""
-        return self.can_continue() and self._lease is None
+        return (
+            self.can_continue()
+            and self._lease is None
+            and self._process_budget_denial() is None
+        )
 
     def is_idle(self) -> bool:
         """Нет foreground, фонового слота и ожидающих задач."""
@@ -214,7 +233,14 @@ class ResourceCoordinator:
         self._refresh_idle()
         self._dispatch()
         try:
-            await waiter.event.wait()
+            while waiter.lease is None:
+                try:
+                    await asyncio.wait_for(
+                        waiter.event.wait(), timeout=self._wait_retry_seconds
+                    )
+                except TimeoutError:
+                    # Бюджет ресурсов мог освободиться без события foreground.
+                    self._dispatch()
         except asyncio.CancelledError:
             if waiter in self._waiters:
                 self._waiters.remove(waiter)
@@ -319,6 +345,9 @@ class ResourceCoordinator:
             return False, reason
         if self._lease is not None:
             return False, f"background:{self._lease.kind}"
+        process_reason = self._process_budget_denial()
+        if process_reason is not None:
+            return False, process_reason
 
         resources = self._read_probe()
         # Повторная проверка на случай подмены probe с побочными эффектами.
@@ -352,6 +381,40 @@ class ResourceCoordinator:
             return "resources:memory"
         return None
 
+    def _read_processes(self) -> tuple[ProcessUsage, ...]:
+        if self._process_probe is None:
+            return ()
+        now = time.monotonic()
+        if (
+            self._processes is not None
+            and now - self._processes_at < self._processes_cache_seconds
+        ):
+            return self._processes
+        try:
+            result = tuple(self._process_probe.read())
+        except Exception:
+            logger.warning("Не удалось прочитать потребление процессов", exc_info=True)
+            result = ()
+        self._processes = result
+        self._processes_at = now
+        return result
+
+    def _process_budget_denial(self) -> str | None:
+        processes = self._read_processes()
+        if not processes:
+            return None
+        rss_budget = self._settings.resource_process_rss_budget_mb
+        if rss_budget > 0:
+            total_rss = sum(process.rss_mb or 0.0 for process in processes)
+            if total_rss > rss_budget:
+                return "resources:process-memory"
+        cpu_budget = self._settings.resource_process_cpu_budget_percent
+        if cpu_budget > 0:
+            total_cpu = sum(process.cpu_percent or 0.0 for process in processes)
+            if total_cpu > cpu_budget:
+                return "resources:process-cpu"
+        return None
+
     def _read_probe(self) -> SystemResources:
         now = time.monotonic()
         if self._last_probe is not None and now - self._probe_at < self._probe_cache_seconds:
@@ -376,7 +439,7 @@ class ResourceCoordinator:
         if reason is None and not self.can_continue():
             reason = "resources:memory"
         if reason is None:
-            reason = self._blocked_reason
+            reason = self._process_budget_denial() or self._blocked_reason
         waiting = [
             waiter.kind
             for waiter in sorted(self._waiters, key=lambda item: PRIORITY_RANK[item.priority])
@@ -392,6 +455,7 @@ class ResourceCoordinator:
             blocked_checks=self._blocked_checks,
             preemptions=self._preemptions,
             waiting=waiting,
+            processes=self._read_processes(),
             last_probe=self._last_probe,
         )
 

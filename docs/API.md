@@ -36,6 +36,10 @@ Frontend в dev-режиме обращается к тому же префик�
     "blocked_checks": 0,
     "preemptions": 0,
     "waiting": [],
+    "processes": [
+      {"role": "ollama", "pid": 965, "rss_mb": 27.3, "cpu_percent": 0.0},
+      {"role": "qwen-tts", "pid": 6759, "rss_mb": 14.7, "cpu_percent": 0.1}
+    ],
     "last_probe": {
       "available_memory_mb": 8192.0,
       "load_per_cpu": 0.25,
@@ -60,7 +64,11 @@ Frontend в dev-режиме обращается к тому же префик�
 единственного фонового слота (`memory` / `filler`), `background_priority` — его приоритет
 (`high` / `background` / `opportunistic`), `waiting` — типы задач, ожидающих слот,
 `preemptions` — сколько раз фоновая задача была прервана началом диалога,
-`blocked_reason` — причину последнего или текущего отказа доступа. Поля `gpu_memory_*`
+`blocked_reason` — причину последнего или текущего отказа доступа, `processes` — RSS/CPU
+процессов Ollama и Qwen runtime (HTTP-поля `rss_mb`, `cpu_percent`; `null`, если значение
+ещё не измерено). При превышении `RESOURCE_PROCESS_RSS_BUDGET_MB` или
+`RESOURCE_PROCESS_CPU_BUDGET_PERCENT` (0 — без бюджета) фон блокируется с причиной
+`resources:process-memory` или `resources:process-cpu`. Поля `gpu_memory_*`
 равны `null`, если драйвер не отдаёт память GPU. `models` показывает загруженные модели
 Ollama и Qwen3-TTS и счётчик выгрузок после простоя; `models` отсутствует (`null`), если
 `RESOURCE_MODEL_LIFECYCLE_ENABLED=false` или координатор выключен. Проверка Ollama
