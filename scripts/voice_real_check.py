@@ -27,9 +27,10 @@ async def main() -> None:
             raise SystemExit("STT или TTS недоступны — проверьте .env и модели")
 
         models = (await client.get("/api/v1/models")).json()
-        if not models:
-            raise SystemExit("Нет моделей Ollama")
-        model = models[0]["name"]
+        chat_models = [model for model in models if "embed" not in model["name"].lower()]
+        if not chat_models:
+            raise SystemExit("Нет установленных chat-моделей Ollama")
+        model = chat_models[0]["name"]
 
         with TEST_WAV.open("rb") as wav:
             transcription = (
