@@ -61,6 +61,9 @@ async def main() -> None:
                 chunks: list[str] = []
                 while True:
                     event = json.loads(await asyncio.wait_for(socket.recv(), timeout=120))
+                    if "request_id" not in event:
+                        # Память и персона публикуют служебные события без request_id.
+                        continue
                     if event["request_id"] != request_id:
                         raise AssertionError("request_id не совпадает")
                     if event["type"] == "chat.started":
