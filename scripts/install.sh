@@ -79,6 +79,148 @@ ask_choice() {
 
 command_present() { command -v "$1" >/dev/null 2>&1; }
 
+DISTRO_ID="unknown"
+DISTRO_NAME="$(uname -s)"
+DISTRO_FAMILY="unknown"
+
+detect_distro() {
+  DISTRO_ID="unknown"
+  DISTRO_NAME="$(uname -s)"
+  DISTRO_FAMILY="unknown"
+  if [[ -r /etc/os-release ]]; then
+    local id="" id_like="" pretty=""
+    while IFS='=' read -r key value; do
+      value="${value%\"}"; value="${value#\"}"
+      case "$key" in
+        ID) id="$value" ;;
+        ID_LIKE) id_like="$value" ;;
+        PRETTY_NAME) pretty="$value" ;;
+      esac
+    done < /etc/os-release
+    DISTRO_ID="${id:-unknown}"
+    [[ -n "$pretty" ]] && DISTRO_NAME="$pretty"
+    local probe="$id $id_like"
+    case "$probe" in
+      *debian*|*ubuntu*) DISTRO_FAMILY="debian" ;;
+      *arch*) DISTRO_FAMILY="arch" ;;
+      *fedora*|*rhel*|*centos*|*rocky*|*almalinux*) DISTRO_FAMILY="redhat" ;;
+      *suse*) DISTRO_FAMILY="suse" ;;
+    esac
+  fi
+}
+
+pkg_name() {
+  # Имя пакета в пакетном менеджере текущего дистрибутива.
+  local base="$1"
+  case "$DISTRO_FAMILY:$base" in
+    arch:python3) echo python ;;
+    arch:node) echo nodejs ;;
+    arch:npm) echo npm ;;
+    arch:make) echo make ;;
+    arch:curl) echo curl ;;
+    arch:git) echo git ;;
+    arch:bzip2) echo bzip2 ;;
+    arch:uv) echo uv ;;
+    arch:ollama) echo ollama ;;
+    arch:vulkan-loader) echo vulkan-icd-loader ;;
+    debian:python3) echo python3 ;;
+    debian:node) echo nodejs ;;
+    debian:uv) echo uv ;;
+    debian:vulkan-loader) echo libvulkan1 ;;
+    redhat:python3) echo python3 ;;
+    redhat:node) echo nodejs ;;
+    redhat:uv) echo uv ;;
+    redhat:vulkan-loader) echo vulkan-loader ;;
+    suse:python3) echo python3 ;;
+    suse:node) echo nodejs ;;
+    suse:vulkan-loader) echo libvulkan1 ;;
+    *:node) echo nodejs ;;
+    *:vulkan-loader) echo libvulkan1 ;;
+    *) echo "$base" ;;
+  esac
+}
+
+install_hint() {
+  # install_hint <базовое_имя>... -> команда установки пакетов для дистрибутива.
+  local names=() name
+  for name in "$@"; do
+    names+=("$(pkg_name "$name")")
+  done
+  case "$DISTRO_FAMILY" in
+    arch) echo "sudo pacman -S --needed ${names[*]}" ;;
+    debian) echo "sudo apt-get update && sudo apt-get install -y ${names[*]}" ;;
+    redhat) echo "sudo dnf install -y ${names[*]}" ;;
+    suse) echo "sudo zypper install -y ${names[*]}" ;;
+    *) echo "установите пакеты вручную: ${names[*]}" ;;
+  esac
+}
+
+vulkan_available() {
+  if command_present ldconfig && ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so\.1'; then
+    return 0
+  fi
+  local p
+  for p in /usr/lib/x86_64-linux-gnu/libvulkan.so.1 /usr/lib/libvulkan.so.1 \
+           /usr/lib64/libvulkan.so.1 /usr/lib/aarch64-linux-gnu/libvulkan.so.1; do
+    [[ -e "$p" ]] && return 0
+  done
+  return 1
+}
+
+download_file() {
+  # download_file <url> <файл> [название]
+  # Докачивает частично скачанный файл, делает повторы при сетевых сбоях
+  # и заменяет целевой файл только после успешного скачивания.
+  local url="$1" dest="$2" label="${3:-$(basename "$2")}" part
+  command_present curl || die "curl не найден. Установите: $(install_hint curl ca-certificates)"
+  mkdir -p "$(dirname "$dest")"
+  part="$dest.part"
+  info "Скачивание: $label"
+  info "  $url"
+  if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --progress-bar \
+      -C - -o "$part" "$url"; then
+    # Сервер мог не поддержать докачку — скачиваем с нуля один раз.
+    warn "Не удалось докачать $label, пробуем скачать заново."
+    rm -f "$part"
+    if ! curl -fL --retry 3 --retry-delay 2 --connect-timeout 20 --progress-bar \
+        -o "$part" "$url"; then
+      rm -f "$part"
+      die "Не удалось скачать $label ($url)"
+    fi
+  fi
+  mv -f "$part" "$dest"
+}
+
+extract_tar_bz2() {
+  # extract_tar_bz2 <архив> <каталог> [--strip-components=1]
+  local archive="$1" dest="$2" strip="${3:-}"
+  local tmp
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/airi-extract-XXXXXX")"
+  if command_present tar && command_present bzip2; then
+    tar -xjf "$archive" -C "$tmp"
+  elif command_present python3; then
+    python3 -c '
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:bz2") as tf:
+    tf.extractall(sys.argv[2], filter="data")
+' "$archive" "$tmp"
+  else
+    rm -rf "$tmp"
+    die "Нужен tar с bzip2 или python3 для распаковки. Установите: $(install_hint bzip2 python3)"
+  fi
+  mkdir -p "$dest"
+  local src="$tmp"
+  if [[ "$strip" == "strip" ]]; then
+    local entries=()
+    mapfile -t entries < <(find "$tmp" -mindepth 1 -maxdepth 1)
+    if (( ${#entries[@]} == 1 )) && [[ -d "${entries[0]}" ]]; then
+      src="${entries[0]}"
+    fi
+  fi
+  cp -a "$src"/. "$dest"/
+  rm -rf "$tmp"
+}
+
 read_env_value() {
   local key="$1" file="${2:-$ENV_FILE}" line
   [[ -f "$file" ]] || return 0
@@ -155,27 +297,44 @@ check_prerequisites() {
   if command_present nvidia-smi && nvidia-smi --query-gpu=name --format=csv,noheader >/dev/null 2>&1; then
     gpu="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
     vulkan="есть (NVIDIA)"
-  elif [[ -e /usr/lib/x86_64-linux-gnu/libvulkan.so.1 || -e /usr/lib/libvulkan.so.1 ]]; then
+  elif vulkan_available; then
     vulkan="есть (Vulkan)"
     gpu="Vulkan-устройство"
   fi
 
-  info "ОС: $os_name | CPU: $cpu | RAM: ${ram_mb} МБ | свободно на диске: $disk_free"
+  info "ОС: $DISTRO_NAME ($DISTRO_ID, семейство: $DISTRO_FAMILY) | CPU: $cpu | RAM: ${ram_mb} МБ | свободно на диске: $disk_free"
   info "GPU: $gpu | Vulkan: $vulkan"
   [[ "$os_name" == "Linux" ]] || warn "Проект рассчитан на Linux; на других ОС возможны отличия."
+  if [[ "$DISTRO_FAMILY" == "unknown" ]]; then
+    info "Дистрибутив не распознан по /etc/os-release; команды установки пакетов покажу вручную."
+  fi
 
-  for tool in uv node npm curl; do
+  local missing=()
+  for tool in uv node npm curl python3; do
     if command_present "$tool"; then
       info "$tool: $(command "$tool" --version 2>&1 | head -1)"
     else
       warn "$tool не найден — без него установка неполная (системные пакеты скрипт не ставит)."
+      missing+=("$tool")
+    fi
+  done
+  for tool in git make bzip2; do
+    if command_present "$tool"; then
+      info "$tool: найдено"
+    else
+      warn "$tool не найден — может понадобиться при сборке или распаковке."
+      missing+=("$tool")
     fi
   done
   command_present ollama && info "ollama: установлена" || warn "ollama не найдена: для LLM понадобится Ollama (https://ollama.com)."
-  command_present python3 && info "python3: $(python3 --version)" || warn "python3 не найден (uv может скачать Python сам)."
 
+  if (( ${#missing[@]} > 0 )); then
+    info "Поставьте недостающие пакеты: $(install_hint "${missing[@]}")"
+    info "uv можно также поставить так: curl -LsSf https://astral.sh/uv/install.sh | sh"
+  fi
   if ! command_present uv || ! command_present node || ! command_present npm; then
     warn "Установите недостающие инструменты (uv, Node.js 20+, npm) и запустите скрипт снова."
+    info "Пример для вашей системы: $(install_hint uv node npm)"
     ask "Продолжить частичную установку?" no || exit 1
   fi
 
@@ -186,6 +345,15 @@ check_prerequisites() {
     info "Рекомендация для этого ПК: доступен Qwen3-TTS GGUF/Vulkan при наличии runtime и моделей."
   else
     info "Рекомендация для этого ПК: Piper/TTS или текстовый режим (без Vulkan Qwen не запустится)."
+    info "Vulkan-loader для Qwen: $(install_hint vulkan-loader)"
+    case "$DISTRO_FAMILY" in
+      arch)
+        info "Драйверы Vulkan (Arch): sudo pacman -S --needed vulkan-radeon (AMD) | vulkan-intel (Intel) | nvidia-utils (NVIDIA)"
+        ;;
+      debian)
+        info "Драйверы Vulkan (Debian/Ubuntu): sudo apt-get install -y mesa-vulkan-drivers"
+        ;;
+    esac
   fi
 }
 
@@ -325,17 +493,22 @@ setup_voice() {
       ;;
     3)
       if (( stt_ready && piper_ready )) || ask "Скачать модель Sherpa STT (~50 МБ) и Piper TTS (~60 МБ)?" yes; then
-        command_present curl || die "curl не найден."
+        command_present curl || die "curl не найден. Установите: $(install_hint curl ca-certificates)"
         if ! (( stt_ready && piper_ready )); then
-          mkdir -p "$stt_dir"
-          curl -fL --progress-bar \
-            -o /tmp/opencode/sherpa-onnx-small-zipformer-ru.tar.bz2 \
-            https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-small-zipformer-ru-2024-09-18.tar.bz2
-          tar -xjf /tmp/opencode/sherpa-onnx-small-zipformer-ru.tar.bz2 -C "$stt_dir" --strip-components=1
-          curl -fL --progress-bar -o "$piper" \
-            https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx
-          curl -fL --progress-bar -o "$piper.json" \
-            https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json
+          local stt_archive
+          stt_archive="$(mktemp -d "${TMPDIR:-/tmp}/airi-stt-XXXXXX")/sherpa-onnx-small-zipformer-ru.tar.bz2"
+          download_file \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-small-zipformer-ru-2024-09-18.tar.bz2" \
+            "$stt_archive" "модель Sherpa STT (~50 МБ)"
+          info "Распаковка модели Sherpa STT в $stt_dir"
+          extract_tar_bz2 "$stt_archive" "$stt_dir" strip
+          rm -rf "$(dirname "$stt_archive")"
+          download_file \
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx" \
+            "$piper" "голос Piper TTS (~60 МБ)"
+          download_file \
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json" \
+            "$piper.json" "конфигурация голоса Piper"
         fi
         set_env_value VOICE_ENABLED true
         set_env_value TTS_PROVIDER piper
@@ -377,7 +550,7 @@ migrate_database() {
     cp "$db_path" "$backup"
     info "Резервная копия: $backup"
     # Сначала проверяем миграцию на копии, чтобы не порвать рабочую БД.
-    copy_path="$(mktemp /tmp/opencode/airi-migration-XXXXXX.db)"
+    copy_path="$(mktemp "${TMPDIR:-/tmp}/airi-migration-XXXXXX.db")"
     cp "$db_path" "$copy_path"
     (cd "$BACKEND" && uv run --app-dir src python -c \
       "from companion.db.migrations import run_migrations; run_migrations('sqlite+aiosqlite:///$copy_path')")
@@ -398,6 +571,7 @@ smoke_check() {
 
 main() {
   printf '\n=== Установка Airi ===\n'
+  detect_distro
   check_prerequisites
   install_dependencies
   configure_env

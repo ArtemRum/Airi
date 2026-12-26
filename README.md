@@ -54,15 +54,19 @@
 - Для основного TTS: уже настроенные GGUF-модели Qwen3-TTS, `qwentts.cpp`, Vulkan `.so` и Python 3.12 окружение `.venv-ggml-opt` в `tts-runtime/` (см. [docs/QWEN_TTS.md](docs/QWEN_TTS.md)).
 - Для альтернативного TTS: **piper-tts** + голосовая модель Piper.
 
-## Быстрый старт: копируй и запускай (Linux, Debian/Ubuntu)
+## Быстрый старт: копируй и запускай (Linux: Debian/Ubuntu и Arch)
 
 Все команды ниже можно выполнить подряд. Они ставят только недостающие
-инструменты и модели; пароли и ключи не требуются.
+инструменты и модели; пароли и ключи не требуются. Установщик сам определяет
+дистрибутив по `/etc/os-release` и подсказывает команду установки пакетов для
+Debian/Ubuntu, Arch/Manjaro и других Arch-like систем (а также Fedora/SUSE).
 
 ### 1. Инструменты и Ollama (один раз)
 
+Debian/Ubuntu:
+
 ```bash
-sudo apt-get update && sudo apt-get install -y curl ca-certificates git make
+sudo apt-get update && sudo apt-get install -y curl ca-certificates git make bzip2 python3
 curl -LsSf https://astral.sh/uv/install.sh | sh
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
@@ -70,6 +74,20 @@ export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"; nvm install 22 && nvm use 22 &
 curl -fsSL https://ollama.com/install.sh | sh
 ollama serve      # в отдельном терминале; пропустите, если Ollama уже запущена как сервис
 ```
+
+Arch Linux / Manjaro / EndeavourOS (Arch-like):
+
+```bash
+sudo pacman -S --needed curl ca-certificates git make bzip2 python nodejs npm
+sudo pacman -S --needed uv        # или: curl -LsSf https://astral.sh/uv/install.sh | sh
+sudo pacman -S --needed ollama    # или: curl -fsSL https://ollama.com/install.sh | sh
+sudo systemctl enable --now ollama
+```
+
+Для Qwen3-TTS GGUF/Vulkan нужны Vulkan loader и драйверы: на Arch это
+`sudo pacman -S --needed vulkan-icd-loader` плюс `vulkan-radeon` (AMD),
+`vulkan-intel` (Intel) или `nvidia-utils` (NVIDIA); на Debian/Ubuntu —
+`libvulkan1` и `mesa-vulkan-drivers`.
 
 ### 2. Модели Ollama (чат + семантическая память)
 
