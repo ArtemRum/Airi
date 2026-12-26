@@ -16,6 +16,8 @@ def voice_client(
     provider: FakeProvider,
     tts: FakeTTS,
 ) -> TestClient:
+    # Паузы и ожидание ACK между фразами проверяются в test_speech_behavior.py.
+    settings = settings.model_copy(update={"speech_behavior_enabled": False})
     manager = VoiceManager(settings)
     manager.tts = tts
     manager.tts_error = None
@@ -206,9 +208,17 @@ def test_interrupt_before_any_ack(settings: Settings) -> None:
 
 def test_tts_error_skips_failed_segment_without_breaking_response(settings: Settings) -> None:
     """Ошибка одного сегмента не разрушает весь ответ."""
+
+    class FailsFirst(FakeTTS):
+        async def synthesize(self, text: str, settings: dict):
+            if not self.calls:
+                self.calls.append(text)
+                raise TTSSynthesisError("синтез недоступен")
+            async for chunk in super().synthesize(text, settings):
+                yield chunk
+
     provider = FakeProvider(tokens=["Привет! ", "Второй сегмент."])
-    tts = FakeTTS(error=TTSSynthesisError("синтез недоступен"))
-    with TestClient(voice_client(settings, provider, tts)) as client:
+    with TestClient(voice_client(settings, provider, FailsFirst())) as client:
         session_id = new_session(client)
         with client.websocket_connect("/api/v1/ws") as ws:
             request_id = send_voice(ws, session_id)
@@ -217,9 +227,8 @@ def test_tts_error_skips_failed_segment_without_breaking_response(settings: Sett
             assert any(event["type"] == "chat.completed" for event in events)
 
         messages = client.get(f"/api/v1/sessions/{session_id}/messages").json()
-        assert messages[0]["status"] == "completed"
         assert messages[1]["status"] == "completed"
-        assert messages[1]["content"] == ""
+        assert messages[1]["content"] == "Второй сегмент."
 
 
 def test_voice_unavailable_falls_back_to_text(

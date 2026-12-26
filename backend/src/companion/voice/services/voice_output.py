@@ -111,6 +111,8 @@ class VoiceOperation:
         self._generation_finished = False
         self._error: VoiceError | None = None
         self._stop_recorded = False
+        self._sent_segments = 0
+        self._skipped_error: VoiceError | None = None
         self._in_flight = 0
         self._segment_bytes: dict[str, int] = {}
         self._settings = settings or {
@@ -207,6 +209,9 @@ class VoiceOperation:
             if not self._worker.done() and self._error is None:
                 await self._queue.put(None)
             await self._worker
+        # Отдельную фразу можно пропустить, но полностью немой ответ — это ошибка.
+        if self._error is None and not self._sent_segments:
+            self._error = self._skipped_error
         self._check_complete()
         if self._error is not None:
             raise self._error
@@ -576,6 +581,7 @@ class VoiceOperation:
                     self._release_successor(segment_id)
                     continue
 
+                self._sent_segments += 1
                 await self._writer.event(
                     VoiceSegmentEnd(
                         request_id=self._request_id,
@@ -585,6 +591,8 @@ class VoiceOperation:
             except asyncio.CancelledError:
                 raise
             except VoiceError as exc:
+                logger.warning("Фраза не озвучена: %s", exc)
+                self._skipped_error = exc
                 self._behavior.metrics.counters.failed_segments += 1
                 self._tracker.discard(segment_id)
                 self._release_successor(segment_id)

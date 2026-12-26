@@ -14,10 +14,12 @@ from companion.api.memory_routes import router as memory_router
 from companion.api.persona_routes import router as persona_router
 from companion.api.profile_routes import router as profile_router
 from companion.api.routes import router as api_router
+from companion.api.security import LocalOnlyGuard
 from companion.api.setup_routes import router as setup_router
 from companion.api.voice_routes import router as voice_router
 from companion.api.websocket import router as ws_router
 from companion.core.config import Settings, get_settings
+from companion.db.repositories import MessageRepository
 from companion.db.session import Database
 from companion.llm.ollama import OllamaProvider
 from companion.llm.protocol import LLMError, LLMProvider, ModelNotFoundError, OllamaUnavailableError
@@ -49,6 +51,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     database: Database = app.state.database or Database(settings.database_url)
     app.state.database = database
     await database.init()
+    await MessageRepository(database).fail_stale_pending()
 
     provider = app.state.provider or OllamaProvider(
         settings.ollama_base_url,
@@ -205,6 +208,11 @@ def create_app(
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type"],
+    )
+
+    # Добавляется последним, значит выполняется первым.
+    app.add_middleware(
+        LocalOnlyGuard, hosts=settings.allowed_hosts, origins=settings.cors_origins
     )
 
     app.include_router(api_router)

@@ -49,7 +49,7 @@ async def test_status_lists_providers_and_switches_active(
     app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         status = (await client.get("/api/v1/voice/status")).json()
         assert status["selected_tts_provider"] == "qwen3_tts"
@@ -75,7 +75,7 @@ async def test_switch_rejects_unavailable_provider(
     app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
 
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         response = await client.post("/api/v1/voice/provider", json={"provider": "qwen3_tts"})
         assert response.status_code == 409

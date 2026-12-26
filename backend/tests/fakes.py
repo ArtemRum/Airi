@@ -4,6 +4,12 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 
+def _pcm16(label: str) -> bytes:
+    """PCM16 всегда чётной длины."""
+    data = label.encode()
+    return data + b"\0" * (len(data) % 2)
+
+
 class FakeSTT:
     def __init__(self, text: str = "Привет, как дела?", error: Exception | None = None) -> None:
         self.text = text
@@ -53,7 +59,7 @@ class FakeTTS:
             raise self.error
         for index in range(self.chunks_per_segment):
             yield AudioChunk(
-                data=f"{index}:{text[:4]}".encode(),
+                data=_pcm16(f"{index}:{text[:4]}"),
                 sample_rate=self.sample_rate,
             )
 

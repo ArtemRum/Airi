@@ -58,7 +58,7 @@ async def test_voice_design_preview_returns_wav(
     voice_manager.tts = FakeVoiceProfileTTS()  # type: ignore[assignment]
     app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         response = await client.post(
             "/api/v1/voice/design/preview",
@@ -79,7 +79,7 @@ async def test_create_voice_profile_uses_uploaded_approved_sample(
     voice_manager.tts = FakeVoiceProfileTTS()  # type: ignore[assignment]
     app = create_app(settings, provider=FakeProvider(), voice_manager=voice_manager)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app), base_url="http://testserver"
     ) as client:
         response = await client.post(
             "/api/v1/voice/profiles",

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from companion.db.models import utcnow
@@ -35,6 +35,19 @@ class MemoryStore:
         self._max_attempts = max(1, int(max_attempts))
 
     # --- Завершённые ходы --------------------------------------------------
+
+    async def purge_derived(self) -> None:
+        """Удаляет копии разговоров и очередь, из которых память могла бы восстановиться."""
+        async with self._db.session() as session:
+            for model in (
+                MemoryItemEntity,
+                MemoryEntity,
+                MemorySuggestion,
+                MemoryTurn,
+                BackgroundJob,
+                MemoryConsolidationRun,
+            ):
+                await session.execute(delete(model))
 
     async def record_turn(self, values: dict[str, Any]) -> MemoryTurn:
         """Идемпотентно: id хода = request_id, повтор не создаёт копию."""

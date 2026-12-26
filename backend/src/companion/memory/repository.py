@@ -1,5 +1,7 @@
 """Репозиторий памяти: единственное место SQL-запросов к таблицам memory_*."""
 
+from __future__ import annotations
+
 import uuid
 from collections.abc import Sequence
 from typing import Any
@@ -140,6 +142,17 @@ class MemoryRepository:
                 stmt = stmt.limit(limit)
             result = await session.execute(stmt)
             return list(result.scalars().all())
+
+    async def active_by_ids(self, item_ids: set[str]) -> list[MemoryItem]:
+        """Найденные поиском записи и вся Core Memory, независимо от давности."""
+        ids = [uuid.UUID(item_id) for item_id in item_ids]
+        async with self._db.session() as session:
+            stmt = select(MemoryItem).where(
+                MemoryItem.status == "active",
+                or_(MemoryItem.expires_at.is_(None), MemoryItem.expires_at > utcnow()),
+                or_(MemoryItem.id.in_(ids), MemoryItem.kind == "core"),
+            )
+            return list((await session.scalars(stmt)).all())
 
     async def update(
         self,

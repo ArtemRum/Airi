@@ -12,7 +12,8 @@ from companion.setup import models as _setup_models  # noqa: F401  (регист
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Не отключать логгеры приложения: миграции выполняются внутри процесса backend.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

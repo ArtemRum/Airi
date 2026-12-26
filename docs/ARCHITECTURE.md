@@ -56,7 +56,12 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 Ни адреса, ни системный промпт, ни путь к БД в коде не хардкодятся. Параметры:
 `APP_HOST`, `APP_PORT`, `OLLAMA_BASE_URL`, `OLLAMA_TIMEOUT`, `HEALTH_CHECK_TIMEOUT`,
 `OLLAMA_THINK`, `DATABASE_URL`, `SYSTEM_PROMPT`, `HISTORY_LIMIT`, `MAX_MESSAGE_LENGTH`,
-`CORS_ORIGINS`. CORS явно перечисляет локальные origins; `*` не используется.
+`ALLOWED_HOSTS`, `CORS_ORIGINS`. CORS явно перечисляет локальные origins; `*` не используется.
+`LocalOnlyGuard` (`api/security.py`) пропускает только известные `Host` и, если браузер
+прислал `Origin`, только известные origins в `ALLOWED_HOSTS`/`CORS_ORIGINS` — это защита
+от CSRF, CSWSH и DNS rebinding на уровне HTTP и WebSocket. Клиенты без `Origin` (curl,
+скрипты) не затрагиваются. Если UI открывается не с `127.0.0.1`/`localhost`, его имя нужно
+добавить в `ALLOWED_HOSTS`, а адрес страницы — в `CORS_ORIGINS`.
 Голосовые и Speech Behavior параметры (`VOICE_*`, `STT_*`, `TTS_*`, `QWEN_TTS_*`, `SPEECH_*`)
 собраны в том же `Settings` и описаны в `VOICE_ENGINE.md`, `QWEN_TTS.md` и `SPEECH_BEHAVIOR.md`.
 Параметры памяти (`MEMORY_*`: бюджет токенов, лимиты извлечения, порог и уверенность
@@ -135,8 +140,10 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
   `failed` или `interrupted`.
 
 Индексы: `session_id`, `created_at` и составной `(session_id, created_at)`.
-Сообщения выбираются сортированными по времени. Для SQLite включён `PRAGMA foreign_keys=ON`,
-каскадное удаление дублируется ORM-связью `cascade="all, delete-orphan"`.
+Сообщения выбираются сортированными по времени. Для SQLite включены `PRAGMA foreign_keys=ON`,
+`PRAGMA journal_mode=WAL` и `PRAGMA busy_timeout=5000`; каскадное удаление дублируется
+ORM-связью `cascade="all, delete-orphan"`. При старте backend незавершённые `pending`-ответы
+после аварийного завершения процесса помечаются `failed`.
 
 Схема и миграции: `Database.init()` применяет Alembic (`backend/alembic.ini`,
 `backend/migrations/`) вместо `create_all`. Миграция `0001_baseline` создаёт три таблицы
@@ -291,6 +298,8 @@ VoiceDesign) и общий Tokenizer через `qwentts.cpp`, использу�
 на всю фразу. Поэтому задержка между внутренними чанками HTTP/TTS не разрывает уже начатое
 произношение фразы. `GET /health` сообщает о готовности native runtime. Сервис ограничивает
 нативную генерацию одним запросом одновременно, так как один экземпляр модели используется последовательно.
+Сервис принимает только запросы backend: запросы с чужим `Host`, заголовком `Origin`
+(браузер) и `POST` без `Content-Type: application/json` отклоняются с кодом 403.
 
 `tts-runtime/qwen_tts_service.py` — прежний Torch/непотоковый эксперимент и новым провайдером
 не используется. Piper можно выбрать отдельно через `TTS_PROVIDER=piper`; автоматический

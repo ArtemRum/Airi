@@ -1,15 +1,20 @@
 """Общие фикстуры: временная БД и подменяемый LLM-провайдер."""
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from companion.core.config import Settings
-from companion.main import create_app
-from companion.voice.manager import VoiceManager
-from tests.fakes import FakeProvider
+# Starlette TestClient обращается к приложению как к "testserver".
+os.environ["ALLOWED_HOSTS"] = '["testserver"]'
+
+
+from companion.core.config import Settings  # noqa: E402
+from companion.main import create_app  # noqa: E402
+from companion.voice.manager import VoiceManager  # noqa: E402
+from tests.fakes import FakeProvider  # noqa: E402
 
 
 @pytest.fixture

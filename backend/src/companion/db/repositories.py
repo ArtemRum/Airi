@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from companion.db.models import DEFAULT_TITLE, Message, Profile, Session, utcnow
@@ -128,6 +128,13 @@ class MessageRepository:
                 obj.status = status
                 if content is not None:
                     obj.content = content
+
+    async def fail_stale_pending(self) -> None:
+        """Ответы, оставшиеся pending после аварийного завершения процесса."""
+        async with self._db.session() as session:
+            await session.execute(
+                update(Message).where(Message.status == "pending").values(status="failed")
+            )
 
     async def count_for_session(self, session_id: uuid.UUID) -> int:
         async with self._db.session() as session:

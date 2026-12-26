@@ -1,5 +1,7 @@
 """Контракт Memory Engine. ChatService зависит только от этого интерфейса."""
 
+from __future__ import annotations
+
 import uuid
 from typing import Protocol
 

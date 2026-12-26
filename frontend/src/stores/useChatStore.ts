@@ -603,7 +603,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
         break
       }
       case 'voice.unavailable':
-        set({ voiceError: `${event.payload.code}: ${event.payload.message}` })
+        // Backend продолжит в текстовом режиме и не пришлёт voice.playback.finished
+        set({
+          voiceError: `${event.payload.code}: ${event.payload.message}`,
+          activeResponseMode: 'text',
+          voiceState: 'idle',
+        })
         break
     }
   },

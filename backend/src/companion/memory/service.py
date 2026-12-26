@@ -1,5 +1,7 @@
 """Сервисный слой Memory Engine: извлечение, сохранение, поиск, консолидация."""
 
+from __future__ import annotations
+
 import hashlib
 import json
 import logging
@@ -76,6 +78,13 @@ SKIP_PHRASES = frozenset(
 def _norm_uuid(value: object) -> str:
     """FTS хранит UUID со дефисами, таблицы — 32 hex-символами."""
     return str(value).replace("-", "")
+
+
+_SUPERSEDE_MIN_OVERLAP = 0.6
+_GENERIC_TERMS = frozenset(
+    "пользователь пользователя пользователю это что как для больше меньше уже "
+    "теперь забудь user the and".split()
+)
 
 
 class MemoryService:
@@ -456,7 +465,9 @@ class MemoryService:
             )
             return True
         if explicit_action == "forget" or explicit_action == "correct":
-            await self._supersede_matching(fact.content, turn.session_id, explicit_action)
+            await self._supersede_matching(fact.content, explicit_action)
+        if explicit_action == "forget":
+            return False  # не сохраняем заново то, что просили забыть
         confidence = 1.0 if explicit_action == "remember" else fact.confidence
         status = "active" if explicit_action == "remember" else fact.status
         details: dict[str, str] = {"extracted_from": str(turn.id)}
@@ -505,26 +516,25 @@ class MemoryService:
                 logger.warning("Не удалось сохранить сущность '%s'", name, exc_info=True)
         return True
 
-    async def _supersede_matching(self, content: str, session_id: uuid.UUID, action: str) -> None:
-        terms = _tokens(content)
+    async def _supersede_matching(self, content: str, action: str) -> None:
+        """Помечает устаревшими только записи, существенно совпадающие с фактом.
+
+        Ошибочно оставить лишнюю запись безопаснее, чем скрыть чужую.
+        """
+        terms = _tokens(content) - _GENERIC_TERMS
         if not terms:
             return
         existing = await self._repository.list(
-            kinds=["semantic", "working", "prospective"],
-            session_id=session_id,
-            limit=50,
+            kinds=["semantic", "working", "prospective"], status="active", limit=10_000
         )
         for item in existing:
-            text = f"{item.title or ''} {item.content}".lower()
-            if not any(term in text for term in terms):
+            overlap = terms & _tokens(f"{item.title or ''} {item.content}")
+            if len(overlap) / len(terms) < _SUPERSEDE_MIN_OVERLAP:
                 continue
             await self._repository.update(item.id, {"status": "superseded"})
             await self._store.fts_delete(item.id)
             await self._store.audit(
-                "correction",
-                item_id=item.id,
-                actor="user",
-                detail={"action": action},
+                "correction", item_id=item.id, actor="user", detail={"action": action}
             )
 
     # --- Индексирование ----------------------------------------------------
@@ -968,6 +978,7 @@ class MemoryService:
             if await self.delete(item.id):
                 count += 1
         diary = await self._store.clear_diary()
+        await self._store.purge_derived()
         await self._store.audit(
             "purge_all", actor="user", detail={"count": count, "diary": diary}
         )

@@ -72,6 +72,8 @@ async def _voice_status_response(manager: VoiceManager) -> VoiceStatusResponse:
     tts_detail = manager.tts_error
     if manager.tts is not None and not tts_available and not tts_detail:
         tts_detail = "Локальный TTS не прошёл проверку доступности."
+    if manager.tts is None and not tts_available and not tts_detail:
+        tts_detail = "Сервис TTS не отвечает. Проверьте, что он запущен."
     options = [VoiceProviderOption(**item) for item in await manager.tts_provider_options()]
     active = manager.active_tts_provider or manager.config.tts_provider
     model = (

@@ -24,6 +24,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -692,7 +693,15 @@ class QwenHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _is_trusted(self) -> bool:
+        """Сервис вызывает только backend: браузерные запросы и чужой Host отклоняются."""
+        host = urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        return host in {"127.0.0.1", "localhost", "::1", HOST} and "Origin" not in self.headers
+
     def do_GET(self) -> None:  # noqa: N802
+        if not self._is_trusted():
+            self._json(403, {"error": "forbidden"})
+            return
         if self.path == "/profiles":
             valid_profiles = _valid_voice_profiles()
             # Opening voice settings also reconciles each profile's filler cache. If
@@ -733,6 +742,10 @@ class QwenHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:  # noqa: N802
+        content_type = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if not self._is_trusted() or content_type != "application/json":
+            self._json(403, {"error": "forbidden"})
+            return
         if self.path == "/unload":
             # Выгрузка только при отсутствии активных запросов: если идёт синтез
             # или генерация филлера, модель останется загруженной до следующей попытки.

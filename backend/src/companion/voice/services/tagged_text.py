@@ -7,8 +7,17 @@ from companion.voice.services.sentence_buffer import SentenceBuffer
 from companion.voice.speech.models import DELIVERIES, Delivery
 
 _TAG = re.compile(r"\[(emotion|expression|delivery):([a-z][a-z0-9_-]*)\]", re.IGNORECASE)
+_TAG_KINDS = ("emotion", "expression", "delivery")
 TaggedSegment = tuple[str, Emotion, Delivery | None]
 TaggedChar = tuple[str, Emotion, Delivery | None]
+
+
+def _is_tag_prefix(text: str) -> bool:
+    """Может ли незакрытый фрагмент оказаться началом служебного тега."""
+    name, colon, value = text[1:].lower().partition(":")
+    if colon:
+        return name in _TAG_KINDS and re.fullmatch(r"[a-z0-9_-]{0,32}", value) is not None
+    return any(kind.startswith(name) for kind in _TAG_KINDS)
 
 
 class TaggedSentenceBuffer:
@@ -63,7 +72,7 @@ class TaggedSentenceBuffer:
         tail = raw[position:]
         # Не выводим незаконченный тег, если он разбит границей токена.
         bracket = tail.rfind("[")
-        if bracket >= 0 and "]" not in tail[bracket:]:
+        if bracket >= 0 and _is_tag_prefix(tail[bracket:]):
             self._append_visible(tail[:bracket], visible_parts)
             self._raw = tail[bracket:]
         else:

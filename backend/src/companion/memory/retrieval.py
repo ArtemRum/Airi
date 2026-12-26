@@ -67,13 +67,15 @@ class HybridRetriever:
         self, *, query: str, session_id, limit: int
     ) -> list[MemoryContextItem]:
         candidates = await self._repository.candidates(session_id)
+        terms = _tokens(query)
+        fts_ids = await self._fts(query, terms)
+        dense_ids = await self._dense(query)
+        # Окно «последних N» не должно скрывать старые, но релевантные записи.
+        found = await self._repository.active_by_ids({*fts_ids, *dense_ids})
+        by_id = {str(item.id): item for item in [*candidates, *found]}
+        candidates = list(by_id.values())
         if not candidates:
             return []
-        by_id = {str(item.id): item for item in candidates}
-        terms = _tokens(query)
-
-        fts_ids = await self._fts(query, terms)
-        dense_ids = await self._dense(query, by_id)
         fused = self._rrf(fts_ids, dense_ids)
         if fused:
             fused = self._with_weights(fused, by_id)
@@ -146,9 +148,7 @@ class HybridRetriever:
             # Резерв: LIKE по тем же кандидатам, что использовал этап I.
             return []
 
-    async def _dense(
-        self, query: str, candidates: dict[str, MemoryItem]
-    ) -> list[str]:
+    async def _dense(self, query: str) -> list[str]:
         if (
             self._embeddings is None
             or not self._settings.memory_embedding_enabled
@@ -163,9 +163,6 @@ class HybridRetriever:
             rows = await self._store.embeddings(self._embeddings.model)
             scores: list[tuple[str, float]] = []
             for row in rows:
-                item = candidates.get(str(row.memory_item_id))
-                if item is None:
-                    continue
                 try:
                     vector = json.loads(row.vector)
                 except (TypeError, ValueError):

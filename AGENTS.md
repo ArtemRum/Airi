@@ -88,6 +88,7 @@
   по одному на длинную паузу; лексические реплики-заглушки запрещены.
 - Основной TTS — Qwen3-TTS GGUF/Vulkan через отдельный HTTP-сервис; Piper остаётся
   альтернативным провайдером (`TTS_PROVIDER=piper`), а не автоматическим fallback.
+- Локальный API защищён `LocalOnlyGuard` (`api/security.py`): проверяются `Host` (`ALLOWED_HOSTS`) и браузерный `Origin` (`CORS_ORIGINS`), включая WebSocket; TTS runtime принимает только запросы backend. SQLite работает в режиме WAL с `busy_timeout`; `pending`-ответы после падения процесса помечаются `failed` при старте.
 - Обмен событиями чата, аудио и `persona.*` — WebSocket `/api/v1/ws`; REST используется для health,
   моделей, разговоров, профиля Airi, `/persona*`, `/memory*`, `/voice/status`, `/voice/transcribe`,
   `/voice/preview`, `/voice/design/preview`, `/voice/profiles` и `/voice/metrics`.
@@ -102,7 +103,7 @@ Airi/
 │   ├── src/companion/
 │   │   ├── main.py              # фабрика приложения и lifespan
 │   │   ├── core/config.py       # Pydantic Settings
-│   │   ├── api/                 # routes.py, voice_routes.py, profile_routes.py, memory_routes.py, persona_routes.py, websocket.py, deps.py
+│   │   ├── api/                 # routes.py, security.py, voice_routes.py, profile_routes.py, memory_routes.py, persona_routes.py, websocket.py, deps.py
 │   │   ├── db/                  # base.py, models.py, session.py, repositories.py, migrations.py
 │   │   ├── llm/                 # protocol.py, ollama.py
 │   │   ├── memory/              # protocol.py, models.py, repository.py, store.py, service.py, diary.py,

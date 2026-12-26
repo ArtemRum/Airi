@@ -322,6 +322,7 @@ uv run python ../scripts/voice_real_check.py                        # реаль
 |---|---|---|
 | «Ollama недоступна» | Сервер не запущен | `ollama serve`, затем «Проверить снова» |
 | «TTS недоступен» | Не запущен Qwen runtime или не настроен провайдер | Проверьте `TTS_PROVIDER=qwen3_tts`, `QWEN_TTS_SERVICE_URL` и `GET :8765/health`; для Piper задайте `TTS_MODEL_PATH` |
+| Ответ 403 на `/api` или WebSocket | UI открыт не с `127.0.0.1`/`localhost` | Добавьте имя хоста в `ALLOWED_HOSTS`, а адрес страницы — в `CORS_ORIGINS` |
 | STT не распознаёт | Не та модель или sample rate | Проверьте `STT_MODEL_DIR` и WAV 16 kHz |
 | Микрофон не включается | Нет разрешения в браузере | Разрешите доступ для `127.0.0.1:5173` |
 | `No module named 'companion'` | Неверный каталог запуска | Используйте `--app-dir src` из `backend` |

@@ -433,9 +433,17 @@ async def chat_websocket(
                     await active.cancel()
                     return
 
+                # Сообщение могло прийти одновременно с завершением генерации:
+                # сначала сохраняем его, чтобы не потерять.
+                if get_task in done:
+                    pending = get_task.result()
+                    if pending is None:
+                        await active.cancel()
+                        return
+                else:
+                    get_task.cancel()
+
                 if active.task in done:
-                    if not get_task.done():
-                        get_task.cancel()
                     try:
                         await active.task
                     except asyncio.CancelledError:
@@ -443,19 +451,11 @@ async def chat_websocket(
                     except Exception as exc:
                         await writer.event(to_error_event(active.request_id, exc))
                     active = None
-                    break
-
-                if get_task in done:
-                    received = get_task.result()
-                    if received is None:
-                        await active.cancel()
-                        return
-                    pending = received
-                    break
+                break
     finally:
         if active is not None and not active.done.is_set():
             await active.cancel()
         receiver.cancel()
         memory_forwarder.cancel()
         persona_forwarder.cancel()
-        await asyncio.gather(receiver, memory_forwarder, persona_forwarder, return_exceptions=True)
+        await asyncio.wait({receiver, memory_forwarder, persona_forwarder})

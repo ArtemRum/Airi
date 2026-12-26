@@ -260,7 +260,7 @@ class ChatService:
                 [
                     {"role": message.role, "content": message.content}
                     for message in history
-                    if message.status != "failed"
+                    if message.status != "failed" and message.content
                 ],
                 token_budget=self._settings.history_token_budget,
                 compressed_chars=self._settings.history_compressed_message_chars,

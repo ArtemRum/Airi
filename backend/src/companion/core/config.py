@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     history_summary_max_chars: int = 1600
     max_message_length: int = 4000
 
+    allowed_hosts: list[str] = Field(
+        default_factory=lambda: ["127.0.0.1", "localhost", "::1"]
+    )
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://127.0.0.1:5173",
