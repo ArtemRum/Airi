@@ -114,3 +114,71 @@ describe('VoiceActivityDetector', () => {
     expect(detector.process(frame(0))).toBeNull()
   })
 })
+
+describe('VoiceActivityDetector autoThreshold', () => {
+  it('calibrates ambient noise before detecting speech', () => {
+    const detector = new VoiceActivityDetector({ autoThreshold: true })
+
+    // 200 мс калибровки: 20 кадров по 10 мс.
+    for (let i = 0; i < 20; i += 1) {
+      expect(detector.process(frame(0.01))).toBeNull()
+    }
+
+    const thresholds = detector.thresholds
+    expect(thresholds.calibrated).toBe(true)
+    expect(thresholds.noiseFloor).toBeCloseTo(0.01, 5)
+    expect(thresholds.start).toBeGreaterThan(0.02)
+
+    let event = null
+    for (let i = 0; i < 8; i += 1) {
+      event = detector.process(frame(0.1))
+    }
+
+    expect(event).toEqual({ type: 'speech-start' })
+  })
+
+  it('does not treat steady room noise as speech', () => {
+    const detector = new VoiceActivityDetector({ autoThreshold: true })
+
+    for (let i = 0; i < 20; i += 1) {
+      detector.process(frame(0.04))
+    }
+
+    for (let i = 0; i < 200; i += 1) {
+      expect(detector.process(frame(0.04))).toBeNull()
+    }
+
+    expect(detector.isSpeaking).toBe(false)
+    expect(detector.thresholds.start).toBeGreaterThan(0.04)
+  })
+
+  it('detects louder speech over calibrated noise', () => {
+    const detector = new VoiceActivityDetector({ autoThreshold: true })
+
+    for (let i = 0; i < 20; i += 1) {
+      detector.process(frame(0.03))
+    }
+
+    let event = null
+    for (let i = 0; i < 8; i += 1) {
+      event = detector.process(frame(0.15))
+    }
+
+    expect(event).toEqual({ type: 'speech-start' })
+    expect(detector.isSpeaking).toBe(true)
+  })
+
+  it('keeps explicit thresholds unchanged when autoThreshold is off', () => {
+    const detector = new VoiceActivityDetector({
+      startThreshold: 0.05,
+      stopThreshold: 0.03,
+    })
+
+    expect(detector.thresholds).toEqual({
+      start: 0.05,
+      stop: 0.03,
+      noiseFloor: 0,
+      calibrated: true,
+    })
+  })
+})
