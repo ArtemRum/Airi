@@ -4,9 +4,12 @@ import json
 import uuid
 from pathlib import Path
 
+import pytest
+
 from companion.core.config import Settings
 from companion.db.repositories import MessageRepository, SessionRepository
 from companion.db.session import Database
+from companion.memory.extraction import MemoryExtractionError
 from companion.memory.service import MemoryService
 from companion.memory.store import MemoryStore
 from companion.schemas.memory import MemoryItemCreate, MemorySourceCreate
@@ -144,7 +147,7 @@ async def test_extraction_creates_episode_and_validated_facts(
         pass
 
     result = await memory.process_turn(request_id, "fake-model:latest")
-    assert result == {"episode": True, "facts": 2}
+    assert result == {"episode": True, "facts": 2, "extraction": "ok"}
     kinds = {item.kind for item in await memory.list()}
     assert kinds == {"episodic", "semantic", "prospective"}
     semantic = [item for item in await memory.list() if item.kind == "semantic"][0]
@@ -157,7 +160,7 @@ async def test_extraction_creates_episode_and_validated_facts(
     await database.close()
 
 
-async def test_invalid_llm_output_creates_no_facts(
+async def test_invalid_llm_output_marks_turn_failed_instead_of_silent_success(
     settings: Settings, tmp_path: Path
 ) -> None:
     provider = FakeProvider(tokens=["это не JSON"])
@@ -172,9 +175,72 @@ async def test_invalid_llm_output_creates_no_facts(
         model="fake-model:latest",
     ):
         pass
+    # Невалидный ответ LLM больше не превращается в completed/facts=0:
+    # ошибка пробрасывается в JobRunner для retry, ход помечается failed.
+    with pytest.raises(MemoryExtractionError):
+        await memory.process_turn(request_id)
+    assert {item.kind for item in await memory.list()} == {"episodic"}
+    turn = await MemoryStore(database).get_turn(request_id)
+    assert turn is not None and turn.status == "failed"
+    await database.close()
+
+
+async def test_capture_disabled_does_not_record_turns(
+    settings: Settings, tmp_path: Path
+) -> None:
+    disabled = settings.model_copy(update={"memory_capture_enabled": False})
+    service, database, session_id, memory = await setup(
+        disabled, tmp_path / "disabled.db", FakeProvider()
+    )
+    async for _ in service.generate(
+        request_id=uuid.uuid4(),
+        session_id=session_id,
+        content="Достаточно длинное сообщение пользователя для проверки захвата памяти",
+        model="fake-model:latest",
+    ):
+        pass
+    assert await MemoryStore(database).pending_turns(10) == []
+    await database.close()
+
+
+async def test_short_user_message_marks_extraction_skipped(
+    settings: Settings, tmp_path: Path
+) -> None:
+    provider = FakeProvider(tokens=["Достаточно длинный ответ ассистента для сохранения хода."])
+    service, database, session_id, memory = await setup(
+        settings, tmp_path / "short.db", provider
+    )
+    request_id = uuid.uuid4()
+    async for _ in service.generate(
+        request_id=request_id,
+        session_id=session_id,
+        content="Коротко",
+        model="fake-model:latest",
+    ):
+        pass
     result = await memory.process_turn(request_id)
-    assert result["facts"] == 0
-    assert result["episode"] is True  # сам факт разговора сохраняется всегда
+    assert result == {"episode": True, "facts": 0, "extraction": "skipped_short"}
+    assert len(provider.calls) == 1  # LLM вызывалась только для ответа, не для извлечения
+    await database.close()
+
+
+async def test_empty_facts_json_is_successful_extraction(
+    settings: Settings, tmp_path: Path
+) -> None:
+    provider = FakeProvider(tokens=[json.dumps({"facts": [], "summary": "нет фактов"})])
+    service, database, session_id, memory = await setup(
+        settings, tmp_path / "empty.db", provider
+    )
+    request_id = uuid.uuid4()
+    async for _ in service.generate(
+        request_id=request_id,
+        session_id=session_id,
+        content="Рассказываю что-то достаточно длинное для извлечения памяти",
+        model="fake-model:latest",
+    ):
+        pass
+    result = await memory.process_turn(request_id)
+    assert result == {"episode": True, "facts": 0, "extraction": "ok"}
     assert {item.kind for item in await memory.list()} == {"episodic"}
     await database.close()
 

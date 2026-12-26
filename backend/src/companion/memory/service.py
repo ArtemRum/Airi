@@ -5,6 +5,7 @@ import json
 import logging
 import math
 import re
+import time
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -90,19 +91,39 @@ class MemoryService:
         self._db = db
         self._settings = settings
         self._repository = MemoryRepository(db)
-        self._store = MemoryStore(db)
+        self._store = MemoryStore(db, max_attempts=settings.memory_job_max_attempts)
         self._bus = bus or MemoryEventBus()
         self._embeddings = embeddings
-        self._extractor = FactExtractor(provider) if provider is not None else None
+        self._extractor = (
+            FactExtractor(provider, timeout=settings.memory_extraction_timeout)
+            if provider is not None
+            else None
+        )
         self._retriever = retriever or HybridRetriever(
             self._repository, self._store, settings, embeddings
         )
-        self._consolidator = Consolidator(self._repository, self._store, self._bus)
+        self._consolidator = Consolidator(
+            self._repository,
+            self._store,
+            self._bus,
+            provider=provider,
+            settings=settings,
+        )
 
     # --- CRUD -------------------------------------------------------------
 
+    def _working_expiry(self) -> datetime | None:
+        hours = self._settings.memory_working_ttl_hours
+        if hours <= 0:
+            return None
+        return utcnow() + timedelta(hours=hours)
+
     async def create(self, payload: MemoryItemCreate, *, actor: str = "user") -> MemoryItemRead:
         values = payload.model_dump(exclude={"metadata", "sources"})
+        if payload.kind == "working" and payload.expires_at is None:
+            expires_at = self._working_expiry()
+            if expires_at is not None:
+                values["expires_at"] = expires_at
         values["metadata_json"] = payload.metadata.model_dump()
         sources = [source.model_dump() for source in payload.sources]
         dedup_key = make_dedup_key(payload.kind, payload.content, payload.session_id)
@@ -292,7 +313,13 @@ class MemoryService:
     async def search(
         self, query: str, session_id: uuid.UUID | None, limit: int = 20
     ) -> list[MemoryContextItem]:
-        return await self._retriever.retrieve(query=query, session_id=session_id, limit=limit)
+        capped = min(
+            max(1, limit),
+            max(1, self._settings.memory_search_max_results),
+        )
+        return await self._retriever.retrieve(
+            query=query, session_id=session_id, limit=capped
+        )
 
     # --- Завершённые ходы и извлечение ------------------------------------
 
@@ -309,7 +336,7 @@ class MemoryService:
         model: str | None = None,
     ) -> None:
         """Быстрая запись хода + постановка извлечения в фоновую очередь."""
-        if not self._settings.memory_enabled:
+        if not self._settings.memory_enabled or not self._settings.memory_capture_enabled:
             return
         user, assistant = user_content.strip(), assistant_content.strip()
         if not user or not assistant:
@@ -343,27 +370,32 @@ class MemoryService:
         try:
             created = await self._create_episode(turn)
             extracted = 0
+            extraction_status = "disabled"
             explicit_action = (
                 FactExtractor.detect_explicit(turn.user_content)
                 if self._extractor is not None
                 else None
             )
-            if (
-                self._extractor is not None
-                and self._settings.memory_extraction_enabled
-                and len(turn.user_content) >= self._settings.memory_extraction_min_chars
-            ):
-                payload = await self._extractor.extract(
-                    user_content=turn.user_content,
-                    assistant_content=turn.assistant_content,
-                    model=model or self._settings.memory_extraction_model,
-                    explicit_action=explicit_action,
-                )
-                for fact in payload.facts[: self._settings.memory_extraction_max_items]:
-                    if await self._apply_fact(fact, turn, explicit_action):
-                        extracted += 1
+            if self._extractor is not None and self._settings.memory_extraction_enabled:
+                if len(turn.user_content) < self._settings.memory_extraction_min_chars:
+                    extraction_status = "skipped_short"
+                else:
+                    payload = await self._extractor.extract(
+                        user_content=turn.user_content,
+                        assistant_content=turn.assistant_content,
+                        model=model or self._settings.memory_extraction_model,
+                        explicit_action=explicit_action,
+                    )
+                    extraction_status = "ok"
+                    for fact in payload.facts[: self._settings.memory_extraction_max_items]:
+                        if await self._apply_fact(fact, turn, explicit_action):
+                            extracted += 1
             await self._store.mark_turn(turn_id, "processed")
-            return {"episode": created is not None, "facts": extracted}
+            return {
+                "episode": created is not None,
+                "facts": extracted,
+                "extraction": extraction_status,
+            }
         except Exception as exc:
             await self._store.mark_turn(turn_id, "failed")
             logger.warning("Не удалось обработать ход %s: %s", turn_id, exc)
@@ -437,7 +469,7 @@ class MemoryService:
                 except ValueError:
                     expires_at = None
         if fact.category == "working":
-            expires_at = utcnow() + timedelta(days=1)
+            expires_at = self._working_expiry()
         payload = MemoryItemCreate(
             kind=fact.category,
             content=fact.content,
@@ -685,6 +717,13 @@ class MemoryService:
     async def consolidate(self) -> dict[str, Any]:
         return await self._consolidator.consolidate()
 
+    async def enqueue_consolidation(self) -> dict[str, Any]:
+        """Ставит консолидацию в фоновую очередь по ручному запросу."""
+        job = await self._store.enqueue(
+            "consolidate", {}, key=f"manual:{int(time.time())}"
+        )
+        return {"job_id": str(job.id), "status": job.status}
+
     async def check_prospective(self) -> dict[str, int]:
         stats = {"due": 0, "expired": 0}
         now = utcnow()
@@ -886,7 +925,12 @@ class MemoryService:
                     )
                     stats["relations"] += 1
                 except Exception:
-                    pass
+                    logger.warning(
+                        "Не удалось импортировать связь %s -> %s",
+                        source,
+                        target,
+                        exc_info=True,
+                    )
         return stats
 
     async def forget_all(self) -> int:
@@ -898,32 +942,3 @@ class MemoryService:
         await self._store.audit("purge_all", actor="user", detail={"count": count})
         return count
 
-    # --- Обратная совместимость этапа I ------------------------------------
-
-    async def capture_turn(
-        self,
-        *,
-        session_id: uuid.UUID,
-        user_message_id: uuid.UUID,
-        assistant_message_id: uuid.UUID,
-        user_content: str,
-        assistant_content: str,
-        model: str | None = None,
-    ) -> MemoryItemRead | None:
-        """Устаревший синхронный захват; оставлен для совместимости вызовов."""
-        if not self._settings.memory_capture_enabled:
-            return None
-        turn = type(
-            "Turn",
-            (),
-            {
-                "user_content": user_content,
-                "assistant_content": assistant_content,
-                "response_mode": "text",
-                "created_at": utcnow(),
-                "session_id": session_id,
-                "user_message_id": user_message_id,
-                "assistant_message_id": assistant_message_id,
-            },
-        )()
-        return await self._create_episode(turn)

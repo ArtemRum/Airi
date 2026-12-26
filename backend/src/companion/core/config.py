@@ -26,6 +26,11 @@ class Settings(BaseSettings):
 
     system_prompt: str = "You are a helpful AI companion."
     history_limit: int = 30
+    # Бюджет токенов на историю; старые сообщения сворачиваются в системную сводку.
+    # 0 — не ограничивать по токенам.
+    history_token_budget: int = 4000
+    history_compressed_message_chars: int = 200
+    history_summary_max_chars: int = 1600
     max_message_length: int = 4000
 
     cors_origins: list[str] = Field(
@@ -83,7 +88,6 @@ class Settings(BaseSettings):
     memory_context_enabled: bool = True
     memory_context_token_budget: int = 600
     memory_context_max_items: int = 5
-    memory_context_candidate_limit: int = 100
     memory_context_item_chars: int = 500
     memory_core_max_items: int = 4
     memory_capture_enabled: bool = True
@@ -91,13 +95,27 @@ class Settings(BaseSettings):
     memory_capture_max_chars: int = 1200
     memory_capture_importance: float = Field(default=0.6, ge=0.0, le=1.0)
     memory_capture_confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+    # TTL рабочих заметок по умолчанию; 0 — не назначать срок автоматически.
+    memory_working_ttl_hours: float = 24.0
 
     # Извлечение фактов через LLM (используется существующий LLMProvider)
     memory_extraction_enabled: bool = True
     memory_extraction_model: str = ""  # пусто — модель из завершённого хода
     memory_extraction_timeout: float = 60.0
+    memory_extraction_retry_delay: float = 30.0
     memory_extraction_min_chars: int = 30
     memory_extraction_max_items: int = 12
+
+    # Координация активного диалога и фоновых задач
+    resource_coordinator_enabled: bool = True
+    # Выгрузка моделей Ollama и Qwen3-TTS после полного простоя
+    resource_model_lifecycle_enabled: bool = True
+    resource_model_idle_unload_seconds: float = 900.0
+    resource_model_check_interval_seconds: float = 30.0
+    # Наблюдение RSS/CPU процессов Ollama и Qwen runtime; 0 — бюджет не ограничен
+    resource_process_monitor_enabled: bool = True
+    resource_process_rss_budget_mb: float = 0.0
+    resource_process_cpu_budget_percent: float = 0.0
 
     # Фоновая очередь задач (SQLite, без внешнего брокера)
     memory_job_enabled: bool = True
@@ -105,6 +123,7 @@ class Settings(BaseSettings):
     memory_job_lease_seconds: int = 120
     memory_job_max_attempts: int = 3
     memory_job_batch_size: int = 4
+    memory_job_min_free_memory_mb: int = 256
 
     # Гибридный поиск
     memory_embedding_enabled: bool = True
@@ -114,6 +133,7 @@ class Settings(BaseSettings):
     memory_embedding_retry_delay: float = 30.0
     memory_search_fts_limit: int = 10
     memory_search_dense_limit: int = 10
+    memory_search_dense_min_score: float = 0.5
     memory_search_rrf_k: int = 60
     memory_search_max_results: int = 15
 
@@ -122,6 +142,14 @@ class Settings(BaseSettings):
     memory_consolidation_idle_seconds: int = 900
     memory_consolidation_interval_seconds: int = 3600
     memory_prospective_check_interval: int = 300
+
+    # LLM-подтверждение нечётких дубликатов во время консолидации
+    memory_consolidation_llm_dedup_enabled: bool = True
+    memory_consolidation_llm_dedup_model: str = ""  # пусто — chat-модель из Ollama
+    memory_consolidation_llm_dedup_timeout: float = 30.0
+    memory_consolidation_llm_dedup_min_similarity: float = 0.45
+    memory_consolidation_llm_dedup_max_pairs: int = 5
+    memory_consolidation_llm_dedup_min_confidence: float = 0.8
 
 
 @lru_cache

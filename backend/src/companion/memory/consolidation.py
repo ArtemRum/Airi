@@ -12,8 +12,15 @@ from collections import defaultdict
 from datetime import timedelta
 from typing import Any
 
+from companion.core.config import Settings
 from companion.db.models import utcnow
-from companion.memory.dedup import make_dedup_key
+from companion.llm.protocol import LLMProvider
+from companion.memory.dedup import (
+    DedupComparisonError,
+    LlmDeduplicator,
+    make_dedup_key,
+    similarity,
+)
 from companion.memory.events import MemoryEventBus
 from companion.memory.repository import MemoryRepository
 from companion.memory.store import MemoryStore
@@ -27,10 +34,25 @@ class Consolidator:
         repository: MemoryRepository,
         store: MemoryStore,
         bus: MemoryEventBus,
+        *,
+        provider: LLMProvider | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self._repository = repository
         self._store = store
         self._bus = bus
+        self._provider = provider
+        self._settings = settings
+        self._llm: LlmDeduplicator | None = None
+        if (
+            provider is not None
+            and settings is not None
+            and settings.memory_consolidation_llm_dedup_enabled
+        ):
+            self._llm = LlmDeduplicator(
+                provider,
+                timeout=settings.memory_consolidation_llm_dedup_timeout,
+            )
 
     async def consolidate(self) -> dict[str, Any]:
         items = await self._repository.list(limit=500, include_expired=True)
@@ -44,6 +66,8 @@ class Consolidator:
 
         stats: dict[str, Any] = {
             "duplicates": 0,
+            "llm_compared": 0,
+            "llm_duplicates": 0,
             "promoted": 0,
             "archived_working": 0,
             "core_suggestions": 0,
@@ -93,6 +117,7 @@ class Consolidator:
     async def _merge_duplicates(
         self, items: list, stats: dict[str, Any], changed: set[uuid.UUID]
     ) -> None:
+        superseded: set[uuid.UUID] = set()
         groups: dict[str, list] = defaultdict(list)
         for item in items:
             if item.kind not in ("semantic", "procedural", "episodic"):
@@ -106,23 +131,145 @@ class Consolidator:
             group.sort(key=lambda item: (item.confidence, item.importance), reverse=True)
             keeper = group[0]
             for duplicate in group[1:]:
-                if duplicate.status == "superseded":
+                if duplicate.status == "superseded" or duplicate.id in superseded:
                     continue
-                await self._repository.update(duplicate.id, {"status": "superseded"})
-                await self._store.fts_delete(duplicate.id)
-                try:
-                    await self._repository.add_relation(
-                        keeper.id, duplicate.id, "supersedes", 0.9
-                    )
-                except Exception:
-                    pass  # связь уже существует — идемпотентность
-                await self._store.audit(
-                    "consolidation",
-                    item_id=duplicate.id,
-                    detail={"action": "duplicate_superseded", "keeper": str(keeper.id)},
+                await self._supersede_duplicate(
+                    keeper,
+                    duplicate,
+                    detail={"action": "duplicate_superseded"},
+                    relation_confidence=0.9,
+                    stats=stats,
+                    changed=changed,
                 )
-                stats["duplicates"] += 1
-                changed.add(duplicate.id)
+                superseded.add(duplicate.id)
+        await self._merge_llm_duplicates(items, stats, changed, superseded)
+        # Убираем поглощённые записи, чтобы promotion не трогал устаревшие объекты.
+        if superseded:
+            items[:] = [item for item in items if item.id not in superseded]
+
+    async def _supersede_duplicate(
+        self,
+        keeper: Any,
+        duplicate: Any,
+        *,
+        detail: dict[str, Any],
+        relation_confidence: float,
+        stats: dict[str, Any],
+        changed: set[uuid.UUID],
+    ) -> None:
+        # Источники дубля сохраняем у keeper: повторные подтверждения из
+        # разных сессий должны позволять поднять candidate до active.
+        await self._repository.copy_sources(duplicate.id, keeper.id)
+        await self._repository.update(duplicate.id, {"status": "superseded"})
+        await self._store.fts_delete(duplicate.id)
+        try:
+            await self._repository.add_relation(
+                keeper.id, duplicate.id, "supersedes", relation_confidence
+            )
+        except Exception:
+            pass  # связь уже существует — идемпотентность
+        await self._store.audit(
+            "consolidation",
+            item_id=duplicate.id,
+            detail={**detail, "keeper": str(keeper.id)},
+        )
+        stats["duplicates"] += 1
+        changed.add(duplicate.id)
+
+    @staticmethod
+    def _item_rank(item: Any) -> tuple[float, float]:
+        return (item.confidence, item.importance)
+
+    async def _resolve_dedup_model(self) -> str | None:
+        if self._settings is None or self._provider is None:
+            return None
+        configured = (
+            self._settings.memory_consolidation_llm_dedup_model.strip()
+            or self._settings.memory_extraction_model.strip()
+        )
+        if configured:
+            return configured
+        try:
+            models = await self._provider.list_models()
+        except Exception:
+            logger.warning(
+                "Не удалось получить список моделей Ollama для LLM-дедупликации",
+                exc_info=True,
+            )
+            return None
+        for item in models:
+            name = item.get("name") if isinstance(item, dict) else None
+            if name and "embed" not in str(name).lower():
+                return str(name)
+        return None
+
+    async def _merge_llm_duplicates(
+        self,
+        items: list,
+        stats: dict[str, Any],
+        changed: set[uuid.UUID],
+        superseded: set[uuid.UUID],
+    ) -> None:
+        if self._llm is None or self._settings is None:
+            return
+        min_similarity = self._settings.memory_consolidation_llm_dedup_min_similarity
+        max_pairs = self._settings.memory_consolidation_llm_dedup_max_pairs
+        min_confidence = self._settings.memory_consolidation_llm_dedup_min_confidence
+        if min_similarity <= 0 or max_pairs <= 0:
+            return
+        candidates = [
+            item
+            for item in items
+            if item.kind in ("semantic", "procedural")
+            and item.status in ("active", "candidate")
+            and item.id not in superseded
+        ]
+        pairs: list[tuple[float, Any, Any]] = []
+        for index, first in enumerate(candidates):
+            for second in candidates[index + 1 :]:
+                if first.kind != second.kind:
+                    continue
+                score = similarity(first.content, second.content)
+                if score >= min_similarity:
+                    pairs.append((score, first, second))
+        if not pairs:
+            return
+        pairs.sort(key=lambda entry: entry[0], reverse=True)
+        model = await self._resolve_dedup_model()
+        if not model:
+            return
+        for score, left, right in pairs[:max_pairs]:
+            if left.id in superseded or right.id in superseded:
+                continue
+            if self._item_rank(left) >= self._item_rank(right):
+                keeper, duplicate = left, right
+            else:
+                keeper, duplicate = right, left
+            try:
+                decision = await self._llm.compare(
+                    keeper.content, duplicate.content, model
+                )
+            except DedupComparisonError:
+                # LLM недоступна или ответ невалиден: остальные пары не пробуем.
+                break
+            stats["llm_compared"] += 1
+            if not decision.same_fact or decision.confidence < min_confidence:
+                continue
+            await self._supersede_duplicate(
+                keeper,
+                duplicate,
+                detail={
+                    "action": "duplicate_superseded",
+                    "method": "llm",
+                    "similarity": round(score, 3),
+                    "confidence": decision.confidence,
+                },
+                relation_confidence=decision.confidence,
+                stats=stats,
+                changed=changed,
+            )
+            superseded.add(duplicate.id)
+            stats["llm_duplicates"] += 1
 
     async def _promote_facts(
         self, items: list, stats: dict[str, Any], changed: set[uuid.UUID]

@@ -43,7 +43,9 @@ class FakeBaseTalker:
         )
 
 
-def test_create_profile_extracts_voice_ref_and_writes_atomic_profile(monkeypatch, tmp_path: Path) -> None:
+def test_create_profile_extracts_voice_ref_and_writes_atomic_profile(
+    monkeypatch, tmp_path: Path
+) -> None:
     profiles = tmp_path / "profiles"
     talker = FakeBaseTalker()
     saved: list[tuple[str, str]] = []
@@ -73,7 +75,8 @@ def test_create_profile_extracts_voice_ref_and_writes_atomic_profile(monkeypatch
     assert result == {"id": "custom-test", "name": "Тёплый голос"}
     profile_dir = profiles / "custom-test"
     assert (profile_dir / "reference.wav").read_bytes() == reference_wav
-    assert (profile_dir / "reference.txt").read_text(encoding="utf-8").strip() == "Привет! Меня зовут Айри."
+    reference_txt = (profile_dir / "reference.txt").read_text(encoding="utf-8").strip()
+    assert reference_txt == "Привет! Меня зовут Айри."
     assert (profile_dir / "speaker.spk").read_bytes() == b"speaker-embedding"
     assert (profile_dir / "speaker.rvq").read_bytes() == b"rvq-codes"
     metadata = json.loads((profile_dir / "metadata.json").read_text(encoding="utf-8"))
@@ -85,7 +88,9 @@ def test_create_profile_extracts_voice_ref_and_writes_atomic_profile(monkeypatch
     assert qwen_ggml_service._valid_voice_profiles()[0][0] == "custom-test"
 
 
-def test_create_profile_rejects_existing_profile_without_overwriting(monkeypatch, tmp_path: Path) -> None:
+def test_create_profile_rejects_existing_profile_without_overwriting(
+    monkeypatch, tmp_path: Path
+) -> None:
     profiles = tmp_path / "profiles"
     existing = profiles / "custom-test"
     existing.mkdir(parents=True)

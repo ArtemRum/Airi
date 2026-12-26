@@ -17,7 +17,7 @@ Frontend в dev-режиме обращается к тому же префик�
 
 ### GET /api/v1/health
 
-Статус приложения и отдельно — доступность Ollama.
+Статус приложения, доступность Ollama и снимок `ResourceCoordinator`.
 
 ```json
 {
@@ -26,11 +26,55 @@ Frontend в dev-режиме обращается к тому же префик�
   "ollama": {
     "available": true,
     "base_url": "http://127.0.0.1:11434"
+  },
+  "resources": {
+    "active": {"chat": 0, "voice": 0, "tts": 0, "stt": 0, "recall": 0},
+    "background_kind": null,
+    "background_priority": null,
+    "background_allowed": true,
+    "blocked_reason": null,
+    "blocked_checks": 0,
+    "preemptions": 0,
+    "waiting": [],
+    "processes": [
+      {"role": "ollama", "pid": 965, "rss_mb": 27.3, "cpu_percent": 0.0},
+      {"role": "qwen-tts", "pid": 6759, "rss_mb": 14.7, "cpu_percent": 0.1}
+    ],
+    "last_probe": {
+      "available_memory_mb": 8192.0,
+      "load_per_cpu": 0.25,
+      "gpu_load_percent": 12.0,
+      "gpu_memory_used_mb": 1024.0,
+      "gpu_memory_total_mb": 8192.0
+    }
+  },
+  "models": {
+    "ollama": [
+      {"name": "qwen3.5:4b", "size_mb": 5410.2, "vram_mb": 0.0, "expires_at": "2026-12-26T15:05:05Z"}
+    ],
+    "qwen_loaded": true,
+    "qwen_mode": "base",
+    "unloads": 0
   }
 }
 ```
 
-Проверка Ollama выполняется с коротким таймаутом (`HEALTH_CHECK_TIMEOUT`).
+`resources` отсутствует (`null`), если `RESOURCE_COORDINATOR_ENABLED=false`. Счётчики
+`active` показывают текущие интерактивные операции, `background_kind` — владельца
+единственного фонового слота (`memory` / `filler`), `background_priority` — его приоритет
+(`high` / `background` / `opportunistic`), `waiting` — типы задач, ожидающих слот,
+`preemptions` — сколько раз фоновая задача была прервана началом диалога,
+`blocked_reason` — причину последнего или текущего отказа доступа, `processes` — RSS/CPU
+процессов Ollama и Qwen runtime (HTTP-поля `rss_mb`, `cpu_percent`; `null`, если значение
+ещё не измерено). При превышении `RESOURCE_PROCESS_RSS_BUDGET_MB` или
+`RESOURCE_PROCESS_CPU_BUDGET_PERCENT` (0 — без бюджета) фон блокируется с причиной
+`resources:process-memory` или `resources:process-cpu`. Поля `gpu_memory_*`
+равны `null`, если драйвер не отдаёт память GPU. `models` показывает загруженные модели
+Ollama и Qwen3-TTS и счётчик выгрузок после простоя; `models` отсутствует (`null`), если
+`RESOURCE_MODEL_LIFECYCLE_ENABLED=false` или координатор выключен. Проверка Ollama
+выполняется с коротким таймаутом (`HEALTH_CHECK_TIMEOUT`). После
+`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS` (по умолчанию 900 с) полного простоя модели
+выгружаются; следующий запрос загружает их заново.
 
 ### GET /api/v1/models
 
@@ -266,9 +310,10 @@ Frontend в dev-режиме обращается к тому же префик�
 
 ### GET /api/v1/memory/search
 
-`?q=...` (1–500 символов), дополнительно `session_id`, `limit`. Возвращает тот же
-формат, что список: простой текстовый поиск; гибридный поиск (FTS5 + embeddings + RRF)
-не реализован.
+`?q=...` (1–500 символов), дополнительно `session_id`, `limit` (ограничивается
+`MEMORY_SEARCH_MAX_RESULTS`). Возвращает гибридный поиск FTS5 + embeddings (Ollama) + RRF
+с весами важности/уверенности/типа и порогом смысловой релевантности; при недоступности
+embeddings работает FTS5, при ошибке FTS — lexical fallback.
 
 ### GET /api/v1/memory/context
 
@@ -300,8 +345,9 @@ Frontend в dev-режиме обращается к тому же префик�
 `summary` (≤2000), `importance`/`confidence` (0..1), `status` (по умолчанию `active`),
 `occurred_at`, `expires_at`, `session_id`, `metadata` (`tags` до 20, `details` до 20),
 `sources` (до 10). Источник: `source_type`, `source_id`, `source_excerpt`, `evidence_type`.
-Ответ — 201 и созданная запись. Повтор того же `kind`+`content` в той же сессии —
-409 `MEMORY_DUPLICATE`.
+Ответ — 201 и созданная запись. Если `kind=working` и `expires_at` не передан, срок
+назначается через `MEMORY_WORKING_TTL_HOURS` (по умолчанию 24 ч; `0` — без срока).
+Повтор того же `kind`+`content` в той же сессии — 409 `MEMORY_DUPLICATE`.
 
 ### PATCH /api/v1/memory/{id}
 
@@ -649,6 +695,10 @@ little-endian. Отправка metadata + binary выполняется ато�
 ```
 
 `chat.completed` означает только окончание генерации LLM, но не окончание воспроизведения.
+Он отправляется независимо от ACK и может прийти раньше `voice.segment.started`/`audio`
+для поздних сегментов; клиент должен продолжать обрабатывать voice-события до
+`voice.playback.finished` (в голосовом режиме frontend не завершает ход по `chat.completed`).
+Инфраструктурная ошибка TTS после этого приходит как `chat.error` с тем же `request_id`.
 Когда все сегменты подтверждены ACK-ами, backend отправляет:
 
 ```json

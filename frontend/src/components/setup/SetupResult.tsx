@@ -8,6 +8,7 @@ const SECTION_TITLES: Array<[string, string]> = [
   ['emotion_and_initiative', 'Эмоции и инициативность'],
   ['memory', 'Что она будет помнить'],
   ['boundaries', 'Каковы её границы'],
+  ['character_wishes', 'Пожелание о характере'],
   ['free_description', 'Твоё пожелание'],
 ]
 

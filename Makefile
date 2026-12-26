@@ -1,4 +1,7 @@
-.PHONY: setup setup-voice backend frontend test lint build dev
+.PHONY: install setup setup-voice backend frontend test lint build dev
+
+install:
+	bash scripts/install.sh
 
 setup:
 	cd backend && uv sync

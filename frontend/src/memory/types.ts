@@ -106,6 +106,15 @@ export interface MemoryJob {
   result: Record<string, unknown> | null
 }
 
+export interface MemoryRun {
+  id: string
+  status: string
+  stats: Record<string, unknown>
+  started_at: string
+  finished_at: string | null
+  error: string | null
+}
+
 export interface MemoryDiagnostics {
   fts_available: boolean
   fts_probe: boolean

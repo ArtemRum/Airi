@@ -39,6 +39,8 @@ def persona_settings(tmp_path: Path) -> Settings:
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'persona.db'}",
         system_prompt="Ты — тестовый компаньон.",
         voice_enabled=False,
+        resource_model_lifecycle_enabled=False,
+        resource_process_monitor_enabled=False,
     )
 
 
@@ -842,7 +844,7 @@ async def test_memory_and_task_initiative_hints_are_safe(tmp_path: Path) -> None
                 "title": "Дедлайн проекта",
                 "content": "Закончить отчёт к пятнице",
                 "importance": 0.9,
-                "score": 0.8,
+                "score": 0.03,
             }
         ],
     )
@@ -901,5 +903,5 @@ async def test_interruption_does_not_finalize_persona_observation() -> None:
     operation._messages = RecordingMessages()
     operation._persona = PersonaSpy()
     await operation._finalize_interrupted()
-    assert operation._messages.status == (assistant_id, "interrupted", "")
+    assert operation._messages.status == (assistant_id, "interrupted", None)
     assert PersonaSpy.calls == 0

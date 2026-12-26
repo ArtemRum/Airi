@@ -21,6 +21,8 @@ export interface RecordingResult {
 
 export interface AudioCaptureOptions {
   detectSpeech?: boolean
+  /** Автоподстройка VAD под шум комнаты; по умолчанию включена при detectSpeech. */
+  autoThreshold?: boolean
 }
 
 function microphoneError(error: unknown): Error {
@@ -96,6 +98,7 @@ export class AudioCapture {
       this.detector = options.detectSpeech
         ? new VoiceActivityDetector({
             sampleRate: this.context.sampleRate,
+            autoThreshold: options.autoThreshold ?? true,
           })
         : null
       await this.context.resume()

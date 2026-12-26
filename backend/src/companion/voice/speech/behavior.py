@@ -60,13 +60,24 @@ class SpeechBehavior:
                 return fallback  # type: ignore[return-value]
         return "none"
 
-    def can_fill(self, speech: SegmentSpeech) -> bool:
-        """Можно ли добавить один выбранный filler для текущего долгого ожидания."""
-        return (
-            self.enabled
-            and self._config.speech_fillers_enabled
-            and self.filler_kind(speech) != "none"
-        )
+    def can_fill(
+        self,
+        speech: SegmentSpeech,
+        *,
+        fillers_sent: int = 0,
+        segments_since_filler: int | None = None,
+    ) -> bool:
+        """Можно ли добавить filler с учётом лимитов ответа и паузы между вставками."""
+        if not self.enabled or not self._config.speech_fillers_enabled:
+            return False
+        if fillers_sent >= self._config.speech_max_fillers_per_response:
+            return False
+        if (
+            segments_since_filler is not None
+            and segments_since_filler < self._config.speech_min_segments_between_fillers
+        ):
+            return False
+        return self.filler_kind(speech) != "none"
 
     def note_filler(self) -> None:
         self._metrics.counters.fillers_played += 1

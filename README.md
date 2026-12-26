@@ -26,6 +26,11 @@
   Speech Behavior, предложения адаптации с подтверждением и политика инициативности.
   Настройка — вкладка «Личность» в Settings; API — `/api/v1/persona*`
   (см. [PERSONA_ENGINE.md](docs/PERSONA_ENGINE.md)).
+- **ResourceCoordinator**: активный диалог и голос не конкуренты фоновым задачам памяти и
+  подготовки филлеров; у фоновых задач есть приоритеты, а начало диалога прерывает текущую
+  фоновую задачу и возвращает её в очередь. После долгого простоя освобождаются модели
+  Ollama и Qwen3-TTS, а RSS/CPU их процессов видны в `/health` и ограничивают фон по
+  настраиваемому бюджету. Снимок состояния — в `GET /api/v1/health` (`resources`, `models`).
 - **Эмоции речи**: LLM помечает фразы невидимыми тегами `[expression:...]`, TTS-пайплайн
   получает эмоцию и манеру. Для Qwen3-TTS Base это влияет на паузы/вставки Speech Behavior,
   а не на перепроектирование сохранённого тембра.
@@ -51,6 +56,95 @@
 - Для STT: **sherpa-onnx** + русская модель (установка вручную, см. [docs/VOICE_ENGINE.md](docs/VOICE_ENGINE.md)).
 - Для основного TTS: уже настроенные GGUF-модели Qwen3-TTS, `qwentts.cpp`, Vulkan `.so` и Python 3.12 окружение `.venv-ggml-opt` в `tts-runtime/` (см. [docs/QWEN_TTS.md](docs/QWEN_TTS.md)).
 - Для альтернативного TTS: **piper-tts** + голосовая модель Piper.
+
+## Быстрый старт: копируй и запускай (Linux: Debian/Ubuntu и Arch)
+
+Все команды ниже можно выполнить подряд. Они ставят только недостающие
+инструменты и модели; пароли и ключи не требуются. Установщик сам определяет
+дистрибутив по `/etc/os-release` и подсказывает команду установки пакетов для
+Debian/Ubuntu, Arch/Manjaro и других Arch-like систем (а также Fedora/SUSE).
+
+### 1. Инструменты и Ollama (один раз)
+
+Debian/Ubuntu:
+
+```bash
+sudo apt-get update && sudo apt-get install -y curl ca-certificates git make bzip2 python3
+curl -LsSf https://astral.sh/uv/install.sh | sh
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.1/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"; nvm install 22 && nvm use 22 && nvm alias default 22
+curl -fsSL https://ollama.com/install.sh | sh
+ollama serve      # в отдельном терминале; пропустите, если Ollama уже запущена как сервис
+```
+
+Arch Linux / Manjaro / EndeavourOS (Arch-like):
+
+```bash
+sudo pacman -S --needed curl ca-certificates git make bzip2 python nodejs npm
+sudo pacman -S --needed uv        # или: curl -LsSf https://astral.sh/uv/install.sh | sh
+sudo pacman -S --needed ollama    # или: curl -fsSL https://ollama.com/install.sh | sh
+sudo systemctl enable --now ollama
+```
+
+Для Qwen3-TTS GGUF/Vulkan нужны Vulkan loader и драйверы: на Arch это
+`sudo pacman -S --needed vulkan-icd-loader` плюс `vulkan-radeon` (AMD),
+`vulkan-intel` (Intel) или `nvidia-utils` (NVIDIA); на Debian/Ubuntu —
+`libvulkan1` и `mesa-vulkan-drivers`.
+
+### 2. Модели Ollama (чат + семантическая память)
+
+```bash
+ollama pull qwen3.5:4b
+ollama pull qwen3-embedding:0.6b
+```
+
+### 3. Голос: Sherpa STT + Piper TTS (опционально, небольшой размер)
+
+```bash
+mkdir -p backend/data/models/voice/stt
+curl -fL -o /tmp/sherpa-onnx-small-zipformer-ru.tar.bz2 \
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-small-zipformer-ru-2024-09-18.tar.bz2
+tar -xjf /tmp/sherpa-onnx-small-zipformer-ru.tar.bz2 -C backend/data/models/voice/stt --strip-components=1
+curl -fL -o backend/data/models/voice/ru_RU-dmitri-medium.onnx \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx
+curl -fL -o backend/data/models/voice/ru_RU-dmitri-medium.onnx.json \
+  https://huggingface.co/rhasspy/piper-voices/resolve/main/ru/ru_RU/dmitri/medium/ru_RU-dmitri-medium.onnx.json
+```
+
+Для Qwen3-TTS GGUF/Vulkan перенесите готовый `tts-runtime/.venv-ggml-opt`,
+`tts-runtime/libqwen-abi5-vulkan.so` и веса из `backend/data/models/voice/qwen3-tts-gguf`
+вручную (см. [docs/QWEN_TTS.md](docs/QWEN_TTS.md)).
+
+### 4. Установка и запуск
+
+```bash
+cd /путь/к/Airi
+make install
+```
+
+Установщик сам создаст `backend/.env`, подхватит `qwen3-embedding:0.6b` и уже скачанные
+модели Sherpa/Piper, применит миграции с бэкапом и запустит `make dev`.
+Если голос не нужен — пропустите шаг 3 и выберите текстовый режим в меню установщика.
+
+## Установка на новом компьютере
+
+Интерактивный установщик проверяет конфигурацию ПК (ОС, RAM, CPU, GPU/Vulkan, свободное
+место, наличие `uv`/`node`/`npm`/`Ollama`) и предлагает варианты под неё: создать
+`backend/.env` из шаблона, автоматически подхватить установленную в Ollama embedding-модель
+(или скачать её/чат-модель по явному подтверждению), выбрать текстовый режим, перенести
+готовый Qwen3-TTS runtime, поставить Sherpa+Piper или вывести инструкции для Qwen. Перед
+миграцией SQLite делает резервную копию и проверяет миграцию на копии; в конце запускает
+`make dev`.
+
+```bash
+make install            # или: bash scripts/install.sh
+bash scripts/install.sh --yes --no-run   # рекомендованные ответы без автозапуска
+```
+
+Установщик не ставит системные пакеты и не скачивает модели без вашего явного ответа.
+Если Qwen3-TTS runtime отсутствует, `make dev` поднимает только backend и frontend:
+текстовый режим работает без голосовых моделей.
 
 ## Установка зависимостей
 
@@ -125,7 +219,7 @@ Profile и Persona Engine, а дальше открывается уже сущ�
 3. Запустите нативный Qwen GGUF/Vulkan service из существующего `.venv-ggml-opt` — точная команда и переменные окружения находятся в [docs/QWEN_TTS.md](docs/QWEN_TTS.md). Не запускайте старый `qwen_tts_service.py` для этого провайдера.
 4. В `backend/.env` укажите `TTS_PROVIDER=qwen3_tts` и `QWEN_TTS_SERVICE_URL=http://127.0.0.1:8765`.
 5. Запустите backend и проверьте `curl http://127.0.0.1:8000/api/v1/voice/status`.
-6. В интерфейсе включите голосовой режим. Первое нажатие микрофона начинает запись, второе — распознаёт и отправляет. Кнопка **Stop** прерывает генерацию и воспроизведение; в историю попадёт только произнесённая часть.
+6. В интерфейсе включите голосовой режим. Первое нажатие микрофона начинает запись, второе — распознаёт и отправляет. Кнопка **Stop** прерывает генерацию и воспроизведение; в историю попадёт только произнесённая часть. В режиме непрерывного прослушивания (hands-free и barge-in) VAD калибрует шум комнаты за 200 мс и сам поднимает пороги речи под шум, поэтому короткие шумы не запускают запись.
 7. Доступные Base-профили голоса и профиль по умолчанию возвращает `GET /api/v1/voice/profiles`. Создать новый голос можно в «Настройки → Голос → Создать пользовательский голос».
 
 Вместо Qwen можно выбрать Piper через `TTS_PROVIDER=piper` и задать `TTS_MODEL_PATH`. Это отдельный провайдер, а не гарантированный автоматический fallback при ошибке Qwen.

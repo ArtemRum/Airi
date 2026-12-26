@@ -20,6 +20,8 @@ def settings(tmp_path: Path) -> Settings:
         system_prompt="Ты — тестовый компаньон.",
         health_check_timeout=0.2,
         voice_enabled=False,
+        resource_model_lifecycle_enabled=False,
+        resource_process_monitor_enabled=False,
     )
 
 
@@ -43,6 +45,9 @@ def voice_manager(settings: Settings, tmp_path: Path) -> VoiceManager:
             "voice_enabled": True,
             "stt_model_dir": str(tmp_path / "missing-stt"),
             "tts_model_path": "",
+            # Изоляция от локального Qwen runtime на 8765: тесты не должны
+            # зависеть от запущенных пользовательских сервисов.
+            "qwen_tts_service_url": "http://127.0.0.1:9",
         }
     )
     return VoiceManager(test_settings)

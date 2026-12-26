@@ -166,6 +166,60 @@ async def test_consolidation_is_idempotent_and_promotes_facts(tmp_path: Path) ->
     await database.close()
 
 
+async def test_consolidation_merges_sources_and_promotes_repeated_candidate(
+    tmp_path: Path,
+) -> None:
+    settings = memory_settings(tmp_path)
+    service, database, store, bus = await make(tmp_path, settings)
+    repository = MemoryRepository(database)
+    session_one = await SessionRepository(database).create()
+    session_two = await SessionRepository(database).create()
+    first = await service.create(
+        MemoryItemCreate(
+            kind="semantic",
+            content="Пользователь работает с локальной SQLite",
+            importance=0.9,
+            confidence=0.85,
+            status="candidate",
+            session_id=session_one.id,
+            sources=[
+                {
+                    "source_type": "message",
+                    "source_id": "msg-1",
+                    "evidence_type": "inferred",
+                }
+            ],
+        )
+    )
+    second = await service.create(
+        MemoryItemCreate(
+            kind="semantic",
+            content="Пользователь работает с локальной SQLite",
+            importance=0.8,
+            confidence=0.7,
+            status="candidate",
+            session_id=session_two.id,
+            sources=[
+                {
+                    "source_type": "message",
+                    "source_id": "msg-2",
+                    "evidence_type": "inferred",
+                }
+            ],
+        )
+    )
+    consolidator = Consolidator(repository, store, bus)
+    stats = await consolidator.consolidate()
+    assert stats["duplicates"] == 1
+    assert stats["promoted"] == 1
+    keeper = await repository.get(first.id)
+    assert keeper is not None and keeper.status == "active"
+    assert len(await repository.sources(keeper.id)) >= 2
+    duplicate = await repository.get(second.id)
+    assert duplicate is not None and duplicate.status == "superseded"
+    await database.close()
+
+
 async def test_prospective_due_and_ws_event(tmp_path: Path) -> None:
     service, database, store, bus = await make(tmp_path, memory_settings(tmp_path))
     due = (utcnow() + timedelta(seconds=-10)).isoformat()
@@ -243,7 +297,11 @@ async def test_turn_idempotency(tmp_path: Path) -> None:
     await service.record_turn(**kwargs)
     turns = await store.pending_turns(10)
     assert len(turns) == 1
-    assert await service.process_turn(turn_id) == {"episode": True, "facts": 0}
+    assert await service.process_turn(turn_id) == {
+        "episode": True,
+        "facts": 0,
+        "extraction": "disabled",
+    }
     assert await service.process_turn(turn_id) == {"skipped": True}
     assert len(await service.list(kinds=["episodic"])) == 1
     await database.close()

@@ -7,9 +7,11 @@ import type {
 } from '../types'
 import type {
   TranscriptionResponse,
+  VoiceMetrics,
   VoiceProfileCreatedResponse,
   VoiceProfilesResponse,
   VoiceStatus,
+  TTSProviderId,
 } from '../voice/types'
 import type {
   MemoryActionResult,
@@ -22,6 +24,8 @@ import type {
   MemoryItem,
   MemoryItemDetail,
   MemoryJob,
+  MemoryRelation,
+  MemoryRun,
   MemorySuggestion,
   MemoryUpdatePayload,
 } from '../memory/types'
@@ -40,7 +44,6 @@ import type {
   PersonaHistoryEntry,
   PersonaIdentity,
   PersonaProposal,
-  PersonaSnapshot,
   TraitName,
   TraitState,
 } from '../persona/types'
@@ -154,7 +157,13 @@ export const api = {
     return (await response.json()) as VoiceProfileCreatedResponse
   },
   voiceStatus: () => request<VoiceStatus>('/voice/status'),
+  selectVoiceProvider: (provider: TTSProviderId) =>
+    request<VoiceStatus>('/voice/provider', {
+      method: 'POST',
+      body: JSON.stringify({ provider }),
+    }),
   voiceProfiles: () => request<VoiceProfilesResponse>('/voice/profiles'),
+  voiceMetrics: () => request<VoiceMetrics>('/voice/metrics'),
   transcribe: (blob: Blob) => {
     const form = new FormData()
     form.append('file', blob, 'speech.wav')
@@ -180,6 +189,16 @@ export const api = {
   memoryUpdate: (id: string, payload: MemoryUpdatePayload) =>
     request<MemoryItem>(`/memory/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   memoryDelete: (id: string) => request<void>(`/memory/${id}`, { method: 'DELETE' }),
+  memoryAddRelation: (
+    id: string,
+    payload: { target_id: string; relation_type: string; confidence?: number },
+  ) =>
+    request<MemoryRelation>(`/memory/${id}/relations`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  memoryDeleteRelation: (relationId: string) =>
+    request<void>(`/memory/relations/${relationId}`, { method: 'DELETE' }),
   memoryArchive: (id: string) => request<MemoryItem>(`/memory/${id}/archive`, { method: 'POST' }),
   memoryRestore: (id: string) => request<MemoryItem>(`/memory/${id}/restore`, { method: 'POST' }),
   memoryCore: () => request<MemoryItem[]>('/memory/core'),
@@ -193,10 +212,13 @@ export const api = {
     request<MemoryActionResult>(`/memory/suggestions/${id}/reject`, { method: 'POST' }),
   memoryAudit: () => request<MemoryAudit[]>('/memory/audit'),
   memoryJobs: () => request<MemoryJob[]>('/memory/jobs'),
-  memoryRuns: () => request<MemoryActionResult[]>('/memory/runs'),
+  memoryRuns: () => request<MemoryRun[]>('/memory/runs'),
   memoryDiagnostics: () => request<MemoryDiagnostics>('/memory/diagnostics'),
   memoryConsolidate: () => request<MemoryActionResult>('/memory/consolidations', { method: 'POST' }),
+  memoryRunConsolidation: () =>
+    request<MemoryActionResult>('/memory/consolidations/run', { method: 'POST' }),
   memoryReindex: () => request<MemoryActionResult>('/memory/reindex', { method: 'POST' }),
+  memoryForgetAll: () => request<MemoryActionResult>('/memory/all', { method: 'DELETE' }),
   memoryExport: () => request<Record<string, unknown>>('/memory/export'),
   memoryImport: (data: Record<string, unknown>) =>
     request<MemoryImportResult>('/memory/import', { method: 'POST', body: JSON.stringify(data) }),
@@ -222,20 +244,17 @@ export const api = {
     request<TraitState>(`/persona/traits/${encodeURIComponent(trait)}/restore-baseline`, {
       method: 'POST',
     }),
-  personaState: () => request<{ current: AffectState; config: AffectConfig }>('/persona/state'),
   resetPersonaState: () => request<AffectState>('/persona/state/reset', { method: 'POST' }),
   patchPersonaAffectConfig: (payload: Partial<AffectConfig>) =>
     request<AffectConfig>('/persona/affect/config', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  personaInitiative: () => request<InitiativeConfig>('/persona/initiative'),
   patchPersonaInitiative: (payload: Partial<InitiativeConfig>) =>
     request<InitiativeConfig>('/persona/initiative', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  personaProposals: () => request<PersonaProposal[]>('/persona/proposals'),
   acceptPersonaProposal: (id: string) =>
     request<PersonaProposal>(`/persona/proposals/${encodeURIComponent(id)}/accept`, {
       method: 'POST',
@@ -247,7 +266,6 @@ export const api = {
   personaHistory: () => request<PersonaHistoryEntry[]>('/persona/history'),
   resetPersonaAdjustments: () =>
     request<{ reset_count: number }>('/persona/reset-adjustments', { method: 'POST' }),
-  personaSnapshot: () => request<PersonaSnapshot>('/persona/snapshot'),
   // Эндпоинта для адаптации в исходном контракте нет; backend реализует /persona/adaptation/config.
   patchPersonaAdaptation: (payload: Partial<AdaptationConfig>) =>
     request<AdaptationConfig>('/persona/adaptation/config', {

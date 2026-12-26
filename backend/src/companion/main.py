@@ -29,6 +29,9 @@ from companion.memory.service import MemoryService
 from companion.memory.store import MemoryStore
 from companion.persona.events import PersonaEventBus
 from companion.persona.service import PersonaService
+from companion.resources.coordinator import ResourceCoordinator
+from companion.resources.models import ModelLifecycle
+from companion.resources.system import LinuxProcessProbe
 from companion.services.chat import ChatFlowError, ChatService, SessionNotFoundError
 from companion.services.profile import ProfileService
 from companion.setup.service import SetupService
@@ -54,6 +57,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         think=settings.ollama_think,
     )
     app.state.provider = provider
+
+    coordinator = (
+        ResourceCoordinator(
+            settings,
+            process_probe=(
+                LinuxProcessProbe() if settings.resource_process_monitor_enabled else None
+            ),
+        )
+        if settings.resource_coordinator_enabled
+        else None
+    )
+    app.state.resource_coordinator = coordinator
 
     persona_bus = PersonaEventBus()
     app.state.persona_event_bus = persona_bus
@@ -105,10 +120,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         profile_service,
         memory=memory_service if settings.memory_enabled else None,
         persona=persona_service,
+        coordinator=coordinator,
     )
 
+    job_store = MemoryStore(database, max_attempts=settings.memory_job_max_attempts)
     job_runner = JobRunner(
-        MemoryStore(database),
+        job_store,
         settings,
         {
             "extract_turn": lambda payload: memory_service.process_turn(
@@ -118,20 +135,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             "consolidate": lambda _payload: memory_service.consolidate(),
             "prospective_check": lambda _payload: memory_service.check_prospective(),
         },
+        coordinator=coordinator,
     )
     job_task = asyncio.create_task(job_runner.run()) if settings.memory_job_enabled else None
     app.state.memory_job_task = job_task
 
-    voice_manager: VoiceManager = app.state.voice_manager or VoiceManager(settings)
+    async def _has_pending_jobs() -> bool:
+        return bool(await job_store.runnable_kinds())
+
+    model_lifecycle: ModelLifecycle | None = app.state.model_lifecycle or (
+        ModelLifecycle(
+            settings,
+            coordinator,
+            pending_jobs=_has_pending_jobs if settings.memory_job_enabled else None,
+        )
+        if coordinator is not None and settings.resource_model_lifecycle_enabled
+        else None
+    )
+    app.state.model_lifecycle = model_lifecycle
+    model_task = asyncio.create_task(model_lifecycle.run()) if model_lifecycle else None
+    app.state.model_task = model_task
+
+    voice_manager: VoiceManager = app.state.voice_manager or VoiceManager(settings, coordinator)
     app.state.voice_manager = voice_manager
-    preloader = IdleFillerPreloader(voice_manager)
+    preloader = IdleFillerPreloader(voice_manager, coordinator)
     preloader_task = asyncio.create_task(preloader.run())
     app.state.filler_preloader_task = preloader_task
 
     try:
         yield
     finally:
-        tasks = (preloader_task, job_task, backfill_task)
+        tasks = (model_task, preloader_task, job_task, backfill_task)
         for task in tasks:
             if task is not None:
                 task.cancel()
@@ -139,6 +173,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             *[task for task in tasks if task is not None],
             return_exceptions=True,
         )
+        if model_lifecycle is not None:
+            await model_lifecycle.aclose()
         await voice_manager.aclose()
         await embeddings.aclose()
         await provider.aclose()
@@ -151,6 +187,7 @@ def create_app(
     database: Database | None = None,
     provider: LLMProvider | None = None,
     voice_manager: VoiceManager | None = None,
+    model_lifecycle: ModelLifecycle | None = None,
 ) -> FastAPI:
     """Фабрика приложения: позволяет подменять БД и провайдера в тестах."""
     settings = settings or get_settings()
@@ -160,12 +197,13 @@ def create_app(
     app.state.database = database
     app.state.provider = provider
     app.state.voice_manager = voice_manager
+    app.state.model_lifecycle = model_lifecycle
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type"],
     )
 

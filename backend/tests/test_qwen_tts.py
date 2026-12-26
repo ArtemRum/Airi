@@ -4,12 +4,12 @@ import httpx
 import pytest
 
 from companion.core.config import Settings
+from companion.schemas.chat import VoiceSettingsRequest
 from companion.voice.config import VoiceConfig
 from companion.voice.errors import (
     QwenTTSNotConfiguredError,
     QwenTTSServiceError,
 )
-from companion.schemas.chat import VoiceSettingsRequest
 from companion.voice.providers.qwen_tts import QwenTTSProvider
 
 

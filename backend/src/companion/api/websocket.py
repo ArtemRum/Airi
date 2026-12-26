@@ -11,21 +11,15 @@ from pydantic import ValidationError
 from companion.api.deps import (
     get_ws_chat_service,
     get_ws_memory_bus,
-    get_ws_memory_service,
     get_ws_persona_bus,
-    get_ws_persona_service,
     get_ws_profile_service,
     get_ws_voice_manager,
 )
 from companion.db.repositories import MessageRepository
 from companion.memory.events import MemoryEventBus
-from companion.memory.protocol import MemoryEngine
 from companion.persona.events import PersonaEventBus
-from companion.persona.protocol import TurnContext, TurnObservation
-from companion.persona.service import PersonaService
 from companion.schemas.chat import ChatSendRequest
 from companion.schemas.events import (
-    ChatCompleted,
     ChatError,
     ChatErrorPayload,
     ChatInterrupted,
@@ -86,8 +80,6 @@ class ActiveOperation:
         writer: EventWriter,
         manager: VoiceManager,
         profiles: ProfileService,
-        memory: MemoryEngine | None = None,
-        persona: PersonaService | None = None,
     ) -> None:
         self.request = request
         self.request_id = request.request_id
@@ -96,10 +88,10 @@ class ActiveOperation:
         self._writer = writer
         self._manager = manager
         self._profiles = profiles
-        self._memory = memory
-        self._persona = persona
         voice_profile_id = (
-            request.voice_settings.profile_id if request.voice_settings is not None else "standard"
+            request.voice_settings.profile_id
+            if request.voice_settings is not None
+            else manager.config.tts_voice_name or "standard"
         )
         self._voice_profile_id = voice_profile_id
         self._behavior = SpeechBehavior(
@@ -138,7 +130,10 @@ class ActiveOperation:
         if self._metrics_finished:
             return
         self._metrics_finished = True
-        self._behavior.metrics.finish_operation(interrupted=interrupted)
+        if self._voice is not None:
+            self._voice.finish_metrics(interrupted=interrupted)
+        else:
+            self._behavior.metrics.finish_operation(interrupted=interrupted)
 
     async def _run(self) -> None:
         response_mode = self.request.response_mode
@@ -214,72 +209,36 @@ class ActiveOperation:
             response_mode=response_mode,
             voice=self._voice,
         )
-        completed_event: ChatCompleted | None = None
         try:
             async for event in events:
                 if isinstance(event, ChatStarted):
                     self._assistant_id = event.payload.assistant_message_id
                     self._user_id = event.payload.user_message_id
-                if isinstance(event, ChatCompleted) and self._voice is not None:
-                    # LLM уже закончила, но все голосовые события должны уйти первыми
-                    completed_event = event
-                    continue
+                # chat.completed означает только окончание генерации LLM и не ждёт
+                # ACK/воспроизведения: voice.playback.finished придёт после ACK.
                 await self._writer.event(event)
 
             if self._voice is not None:
                 await self._voice.finish_generation()
-                if completed_event is not None:
-                    await self._writer.event(completed_event)
                 if not self.interrupted:
                     await self._voice.wait_completion()
                 if not self.interrupted and self._assistant_id is not None:
                     spoken = self._voice.spoken_text
                     await self._messages.set_status(self._assistant_id, "completed", spoken)
-                    if self._memory is not None:
-                        try:
-                            # Голосовой ход финализируется здесь один раз, после ACK
-                            # всех сегментов: spoken_text уже окончателен.
-                            await self._memory.record_turn(
-                                turn_id=self.request_id,
-                                session_id=self.request.session_id,
-                                user_message_id=self._user_id or self._assistant_id,
-                                assistant_message_id=self._assistant_id,
-                                user_content=self.request.content,
-                                assistant_content=spoken,
-                                response_mode="voice",
-                                model=self.request.model,
-                            )
-                        except Exception:
-                            logger.warning(
-                                "Не удалось передать голосовой ход в память", exc_info=True
-                            )
-                    if self._persona is not None:
-                        snapshot = getattr(self._voice, "persona_snapshot", None)
-                        if snapshot is not None:
-                            try:
-                                await self._persona.finalize_turn(
-                                    TurnContext(
-                                        session_id=self.request.session_id,
-                                        user_message=self.request.content,
-                                        assistant_text=spoken,
-                                        response_mode="voice",
-                                    ),
-                                    snapshot,
-                                )
-                                await self._persona.observe_turn(
-                                    TurnObservation(
-                                        turn_id=self.request_id,
-                                        session_id=self.request.session_id,
-                                        user_message=self.request.content,
-                                        assistant_text=spoken,
-                                        response_mode="voice",
-                                    )
-                                )
-                            except Exception:
-                                logger.warning(
-                                    "Не удалось завершить голосовой ход Persona Engine",
-                                    exc_info=True,
-                                )
+                    # Голосовой ход финализируется здесь один раз, после ACK
+                    # всех сегментов: spoken_text уже окончателен. Логика общая
+                    # с текстовым режимом и живёт в ChatService.finalize_turn.
+                    await self._service.finalize_turn(
+                        request_id=self.request_id,
+                        session_id=self.request.session_id,
+                        user_message_id=self._user_id,
+                        assistant_message_id=self._assistant_id,
+                        user_content=self.request.content,
+                        assistant_content=spoken,
+                        response_mode="voice",
+                        model=self.request.model,
+                        snapshot=getattr(self._voice, "persona_snapshot", None),
+                    )
                     await self._writer.event(
                         VoicePlaybackFinished(
                             request_id=self.request_id,
@@ -364,8 +323,10 @@ class ActiveOperation:
 
     async def _finalize_interrupted(self) -> None:
         if self._assistant_id is not None:
-            spoken = self._voice.spoken_text if self._voice else ""
-            await self._messages.set_status(self._assistant_id, "interrupted", spoken)
+            # В текстовом режиме частичный ответ уже сохранён ChatService при отмене;
+            # не затираем его пустой строкой.
+            content = self._voice.spoken_text if self._voice is not None else None
+            await self._messages.set_status(self._assistant_id, "interrupted", content)
 
 
 @router.websocket("/ws")
@@ -374,9 +335,7 @@ async def chat_websocket(
     service: ChatService = Depends(get_ws_chat_service),
     manager: VoiceManager = Depends(get_ws_voice_manager),
     profiles: ProfileService = Depends(get_ws_profile_service),
-    memory: MemoryEngine = Depends(get_ws_memory_service),
     bus: MemoryEventBus = Depends(get_ws_memory_bus),
-    persona: PersonaService = Depends(get_ws_persona_service),
     persona_bus: PersonaEventBus = Depends(get_ws_persona_bus),
 ) -> None:
     await websocket.accept()
@@ -449,8 +408,6 @@ async def chat_websocket(
                     writer=writer,
                     manager=manager,
                     profiles=profiles,
-                    memory=memory,
-                    persona=persona,
                 )
                 active.start()
             elif isinstance(request, ChatInterruptRequest):

@@ -320,6 +320,50 @@ async def test_dense_search_finds_reformulated_query(tmp_path: Path) -> None:
     await database.close()
 
 
+async def test_old_active_memory_is_searchable_beyond_100_recent(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path, memory_embedding_model="", memory_embedding_enabled=False)
+    database = Database(settings.database_url)
+    await database.init()
+    memory = MemoryService(database, settings, embeddings=None)
+    old = await memory.create(
+        MemoryItemCreate(
+            kind="semantic",
+            content="Уникальный старый факт про маяк на острове",
+            title="Старый маяк",
+        )
+    )
+    for index in range(105):
+        await memory.create(
+            MemoryItemCreate(
+                kind="semantic",
+                content=f"Обычная запись номер {index} на другую тему",
+                title=f"Запись {index}",
+            )
+        )
+    found = await memory.search("где находится маяк на острове", None, limit=5)
+    assert any(item.id == old.id for item in found)
+    await database.close()
+
+
+async def test_irrelevant_query_does_not_return_random_memories(tmp_path: Path) -> None:
+    settings = settings_for(tmp_path, memory_embedding_enabled=True)
+    embeddings = SynonymEmbeddings()
+    database = Database(settings.database_url)
+    await database.init()
+    memory = MemoryService(database, settings, embeddings=embeddings)
+    item = await memory.create(
+        MemoryItemCreate(kind="semantic", content="Пользователь обожает борщ по выходным")
+    )
+    indexed = await memory.index_item(item.id)
+    assert indexed["indexed"] is True
+
+    noise = await memory.search("совершенно другая случайная тема", None, limit=10)
+    assert noise == []
+    relevant = await memory.search("какое любимое блюдо?", None, limit=10)
+    assert any(found.id == item.id for found in relevant)
+    await database.close()
+
+
 async def test_extracted_fact_is_indexed_and_reused_in_other_session(tmp_path: Path) -> None:
     payload = {
         "facts": [
@@ -355,6 +399,7 @@ async def test_extracted_fact_is_indexed_and_reused_in_other_session(tmp_path: P
     assert await memory.process_turn(request_id, "fake-model:latest") == {
         "episode": True,
         "facts": 1,
+        "extraction": "ok",
     }
 
     store = MemoryStore(database)

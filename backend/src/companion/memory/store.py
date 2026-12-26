@@ -6,6 +6,7 @@
 
 import json
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -28,8 +29,9 @@ from companion.memory.models import (
 
 
 class MemoryStore:
-    def __init__(self, db: Database) -> None:
+    def __init__(self, db: Database, *, max_attempts: int = 3) -> None:
         self._db = db
+        self._max_attempts = max(1, int(max_attempts))
 
     # --- Завершённые ходы --------------------------------------------------
 
@@ -115,7 +117,7 @@ class MemoryStore:
                 kind=kind,
                 payload_json=body,
                 run_after=run_after or utcnow(),
-                max_attempts=3,
+                max_attempts=self._max_attempts,
             )
             session.add(job)
             await session.flush()
@@ -144,15 +146,22 @@ class MemoryStore:
             )
         return int(count or 0) > 0
 
-    async def claim_jobs(self, limit: int, lease_seconds: int) -> list[BackgroundJob]:
+    async def claim_jobs(
+        self,
+        limit: int,
+        lease_seconds: int,
+        *,
+        kinds: Sequence[str] | None = None,
+    ) -> list[BackgroundJob]:
         """Забирает новые и просроченные задачи, восстанавливая после перезапуска."""
+        if kinds is not None and not kinds:
+            return []
         now = utcnow()
-        from datetime import timedelta
 
         lease_until = now + timedelta(seconds=lease_seconds)
         job_ids: list[uuid.UUID] = []
         async with self._db.session() as session:
-            rows = await session.scalars(
+            stmt = (
                 select(BackgroundJob)
                 .where(
                     or_(
@@ -161,8 +170,11 @@ class MemoryStore:
                     )
                 )
                 .where(BackgroundJob.run_after <= now)
-                .order_by(BackgroundJob.created_at)
-                .limit(limit)
+            )
+            if kinds is not None:
+                stmt = stmt.where(BackgroundJob.kind.in_(tuple(kinds)))
+            rows = await session.scalars(
+                stmt.order_by(BackgroundJob.created_at).limit(limit)
             )
             for job in rows:
                 if (
@@ -181,6 +193,70 @@ class MemoryStore:
             if job is not None:
                 jobs.append(job)
         return jobs
+
+    async def runnable_kinds(self) -> list[str]:
+        """Типы задач, готовых к выполнению (включая просроченный lease)."""
+        now = utcnow()
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(BackgroundJob.kind)
+                .distinct()
+                .where(
+                    or_(
+                        BackgroundJob.status == "queued",
+                        BackgroundJob.status == "running",
+                    )
+                )
+                .where(BackgroundJob.run_after <= now)
+                .where(
+                    or_(
+                        BackgroundJob.status == "queued",
+                        BackgroundJob.lease_until.is_(None),
+                        BackgroundJob.lease_until <= now,
+                    )
+                )
+            )
+            return sorted(str(kind) for kind in result.scalars().all())
+
+    async def next_job_kind(self, *, kinds: Sequence[str] | None = None) -> str | None:
+        """Тип следующей задачи, которую заберёт claim_jobs, без захвата lease."""
+        if kinds is not None and not kinds:
+            return None
+        now = utcnow()
+        async with self._db.session() as session:
+            stmt = (
+                select(BackgroundJob.kind)
+                .where(
+                    or_(
+                        BackgroundJob.status == "queued",
+                        BackgroundJob.status == "running",
+                    )
+                )
+                .where(BackgroundJob.run_after <= now)
+                .where(
+                    or_(
+                        BackgroundJob.status == "queued",
+                        BackgroundJob.lease_until.is_(None),
+                        BackgroundJob.lease_until <= now,
+                    )
+                )
+            )
+            if kinds is not None:
+                stmt = stmt.where(BackgroundJob.kind.in_(tuple(kinds)))
+            value = await session.scalar(stmt.order_by(BackgroundJob.created_at).limit(1))
+            return str(value) if value is not None else None
+
+    async def release_job(self, job_id: uuid.UUID) -> None:
+        """Возвращает прерванную задачу в очередь без расхода попытки."""
+        async with self._db.session() as session:
+            job = await session.get(BackgroundJob, job_id)
+            if job is None or job.status != "running":
+                return
+            job.status = "queued"
+            job.attempts = max(0, job.attempts - 1)
+            job.lease_until = None
+            job.run_after = utcnow()
+            job.updated_at = utcnow()
 
     async def complete_job(self, job_id: uuid.UUID, result: dict[str, Any]) -> None:
         async with self._db.session() as session:

@@ -20,6 +20,8 @@
   извлечение фактов и консолидация выполняются фоновым воркером на SQLite-очереди.
 - Память — данные, а не инструкции: блок в prompt явно помечает источник и уверенность.
   Core Memory меняется только после подтверждения пользователя; LLM не управляет БД напрямую.
+  Нечёткие дубликаты фактов в консолидации подтверждает локальный LLMProvider со строгой
+  Pydantic-валидацией JSON; при ошибке или низкой уверенности записи не сливаются.
 - История `messages` — краткосрочная память и источник истины; вторая БД и внешние
   векторные хранилища не создаются. Ошибка памяти не ломает чат.
 - Поиск: SQLite FTS5 + локальные embeddings Ollama + RRF; при недоступности embeddings
@@ -48,6 +50,22 @@
   из ChatService через `build_initiative_hint` и добавляет необязательные `<initiative_hint>`;
   инициатива ограничена cooldown/лимитом, внешних действий не выполняет. Подробности —
   [PERSONA_ENGINE.md](docs/PERSONA_ENGINE.md).
+- ResourceCoordinator — отдельный модуль `companion/resources/` (`coordinator.py`, `system.py`)
+  в памяти процесса без новой БД: foreground-активность чата/голоса/TTS/STT/поиска никогда
+  не ждёт фоновые задачи; `JobRunner` и `IdleFillerPreloader` получают единственный фоновый
+  слот только в паузе диалога и при достаточных ресурсах, не расходуя lease очереди в
+  ожидании. Фоновые задачи имеют приоритеты `high` (`extract_turn`, `embed_item`),
+  `background` (`consolidate`, `prospective_check`) и `opportunistic` (филлеры); начало
+  диалога прерывает текущую preemptible-задачу (`BackgroundPreempted`), `JobRunner`
+  возвращает её в очередь через `release_job` без расхода попытки. `ModelLifecycle`
+  (`resources/models.py`) наблюдает загруженные модели Ollama (`/api/ps`) и Qwen3-TTS
+  (`/health`) и после полного простоя (`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS`) выгружает их
+  (`keep_alive: 0`, runtime `/unload`); очередь памяти и активный диалог выгрузку блокируют.
+  `LinuxProcessProbe` читает RSS/CPU процессов Ollama и Qwen runtime из `/proc`; при заданном
+  `RESOURCE_PROCESS_RSS_BUDGET_MB` / `RESOURCE_PROCESS_CPU_BUDGET_PERCENT` фон не запускается
+  сверх бюджета (ожидающие перепроверяют допуск), foreground бюджет не ждёт.
+  Снимок доступен в `/api/v1/health` (`resources`, `models`); `RESOURCE_COORDINATOR_ENABLED=false`
+  возвращает прежнее поведение.
 - Airi Setup Wizard — отдельный модуль `companion/setup/` (каталог вопросов, Capability
   Registry, детерминированное `mapping.py`, таблица `setup_state` миграции `0005`),
   пользовательский интерфейс для настройки Persona Engine и пожеланий, а не параллельная
@@ -90,6 +108,7 @@ Airi/
 │   │   ├── persona/             # protocol.py, models.py, policies.py, repository.py, service.py,
 │   │   │                        # identity.py, traits.py, affect.py, expression.py, context.py,
 │   │   │                        # adaptation.py, initiative.py, events.py
+│   │   ├── resources/           # coordinator.py, system.py
 │   │   ├── setup/               # catalog.py, capabilities.py, schemas.py, mapping.py,
 │   │   │                        # models.py, repository.py, service.py
 │   │   ├── schemas/             # chat.py, events.py, profile.py, memory.py, persona.py
@@ -162,6 +181,7 @@ Airi/
 ## Команды запуска
 
 ```bash
+make install            # интерактивная установка на новом компьютере (scripts/install.sh)
 cd backend && uv sync   # dev + локальная группа voice (голосовые runtime)
 cd backend && uv run uvicorn companion.main:app --app-dir src --reload --host 127.0.0.1 --port 8000
 cd frontend && npm install

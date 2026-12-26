@@ -14,10 +14,46 @@ class OllamaHealth(BaseModel):
     base_url: str
 
 
+class ProcessInfo(BaseModel):
+    role: str
+    pid: int
+    rss_mb: float | None = None
+    cpu_percent: float | None = None
+
+
+class ResourceStatus(BaseModel):
+    active: dict[str, int] = Field(default_factory=dict)
+    background_kind: str | None = None
+    background_priority: str | None = None
+    background_allowed: bool = True
+    blocked_reason: str | None = None
+    blocked_checks: int = 0
+    preemptions: int = 0
+    waiting: list[str] = Field(default_factory=list)
+    processes: list[ProcessInfo] = Field(default_factory=list)
+    last_probe: dict[str, float | None] | None = None
+
+
+class LoadedOllamaModel(BaseModel):
+    name: str
+    size_mb: float | None = None
+    vram_mb: float | None = None
+    expires_at: str | None = None
+
+
+class ModelStatus(BaseModel):
+    ollama: list[LoadedOllamaModel] = Field(default_factory=list)
+    qwen_loaded: bool = False
+    qwen_mode: str | None = None
+    unloads: int = 0
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     app: str = "companion"
     ollama: OllamaHealth
+    resources: ResourceStatus | None = None
+    models: ModelStatus | None = None
 
 
 class ModelInfo(BaseModel):

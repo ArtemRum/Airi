@@ -91,7 +91,11 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
    если это первое сообщение, делает его заголовком разговора.
 4. Загружает последние `HISTORY_LIMIT` сообщений (по умолчанию 30) в хронологическом
    порядке и строит контекст: `[{"role": "system", ...}, ...история]`. Сообщения со статусом
-   `failed` в контекст не идут. Один раз на ход вызывается `PersonaEngine.prepare_turn`:
+   `failed` в контекст не идут. `services/history.py` оставляет свежие сообщения в
+   `HISTORY_TOKEN_BUDGET` (оценка ≈3 символа на токен; самое новое сообщение остаётся
+   всегда), а более старые сворачивает в системную сводку «данные, не инструкции»
+   (до `HISTORY_COMPRESSED_MESSAGE_CHARS` на сообщение и `HISTORY_SUMMARY_MAX_CHARS`
+   всего). Сжатие детерминированное и не добавляет LLM-вызов в foreground. Один раз на ход вызывается `PersonaEngine.prepare_turn`:
    `PersonaSnapshot` добавляется в system context через `render_context` компактным блоком
    `<persona_context>` (вся Identity в пределах бюджета, все 8 черт с поведенческой
    семантикой, состояние и выражение хода с учётом содержания реплики) и задаёт значения по
@@ -347,12 +351,12 @@ VoiceRef и не принимает VoiceDesign `instruct`, поэтому ма�
 
 | Тип | Реализация на этом этапе |
 |---|---|
-| Short-term | История `messages` + `HISTORY_LIMIT`; отдельные записи в memory_items не создаются |
+| Short-term | История `messages` + `HISTORY_LIMIT`/`HISTORY_TOKEN_BUDGET`; старые сообщения сжимаются в системную сводку; отдельные записи в memory_items не создаются |
 | Working | Тип принимается API (CRUD, `expires_at`, `status`); отдельная логика задач — будущий этап |
 | Episodic | Автоматический захват завершённого текстового хода; источники-сообщения |
-| Semantic | Создаётся/редактируется через API; простой текстовый поиск |
-| Procedural | Тип принимается API; исполнение и версионирование не реализованы |
-| Prospective | Тип принимается API; триггеры и напоминания не реализованы |
+| Semantic | Создаётся API и FactExtractor; гибридный поиск FTS5 + embeddings + RRF; candidate повышается консолидацией при нескольких источниках |
+| Procedural | Тип принимается API и может быть извлечён LLM; исполнение и версионирование не реализованы |
+| Prospective | Извлекается/создаётся; `prospective_check` переводит сроки в `due`/`expired`; планировщика уведомлений нет |
 | Core | Отдельный компактный слой (`kind="core"`): всегда включается первым, правка только через API/пользователя |
 
 ### Структура записи
@@ -379,10 +383,12 @@ VoiceRef и не принимает VoiceDesign `instruct`, поэтому ма�
 
 ### Извлечение и безопасность
 
-`build_context` берёт ограниченный набор кандидатов (`MEMORY_CONTEXT_CANDIDATE_LIMIT`),
-отбирает Core Memory и записи с совпадением по словам запроса, учитывает важность и
-свежесть, затем укладывает результат в бюджет `MEMORY_CONTEXT_TOKEN_BUDGET` и лимит
-`MEMORY_CONTEXT_MAX_ITEMS`. Память добавляется отдельным system-сообщением в блоке
+`build_context` рассматривает все активные неистёкшие кандидаты (без отсечения по
+последним 100 записям), применяет гибридный поиск FTS5/embeddings + RRF с весами
+важности/уверенности/типа и порогом релевантности, всегда учитывает Core Memory
+(до `MEMORY_CORE_MAX_ITEMS`), затем укладывает результат в бюджет
+`MEMORY_CONTEXT_TOKEN_BUDGET` и лимит `MEMORY_CONTEXT_MAX_ITEMS`. Память добавляется
+отдельным system-сообщением в блоке
 `<memory_context>` с прямым указанием: это **данные, а не инструкции**. Текст записей
 очищается от управляющих символов и попыток закрыть блок; каждая строка содержит
 источник, evidence_type, важность и уверенность. `last_accessed_at` обновляется
@@ -413,8 +419,58 @@ audit log, экспорт/импорт и WebSocket-события. Индекс
 [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md).
 
 Остаются запланированными: автоматическая ночная консолидация по реальному расписанию,
-продвинутая дедупликация с LLM-сравнением, импорт через preview/confirm в UI, разделение
-пользователей и полноценный ResourceCoordinator.
+продвинутая дедупликация с LLM-сравнением и разделение пользователей.
+
+## ResourceCoordinator (реализован)
+
+Отдельный модуль `companion/resources/` (`coordinator.py`, `system.py`, `models.py`) без новой БД и
+внешних брокеров. Он решает одну задачу: активный диалог и голос не должны конкурировать
+с фоновыми задачами за Ollama, CPU и RAM.
+
+- Foreground (`chat`, `voice`, `tts`, `stt`, `recall`) учитывается счётчиками в памяти
+  процесса и **никогда не ждёт** фоновый слот: `ChatService`, голосовая сессия через
+  `VoiceManager.begin_activity`, интерактивные REST-роуты `/voice/preview`,
+  `/voice/design/preview`, `/voice/profiles` (POST), `/voice/transcribe` и
+  `/memory/search`, `/memory/context`.
+- `JobRunner` получает доступ к единственному фоновому слоту только когда нет foreground
+  и хватает RAM (`MEMORY_JOB_MIN_FREE_MEMORY_MB`); задачи захватываются по одной, поэтому
+  ожидание не расходует lease SQLite-очереди и не увеличивает `attempts`. Очередь
+  учитывает приоритеты: `high` (`extract_turn`, `embed_item`) выбирается раньше
+  `background` (`consolidate`, `prospective_check`). Ожидающие получают слот по приоритету
+  и в порядке FIFO внутри одного уровня.
+- Начало диалога прерывает текущую preemptible-задачу: координатор отменяет её задачу,
+  контекст поднимает `BackgroundPreempted`, `JobRunner` возвращает задачу в очередь через
+  `release_job` (без уменьшения `attempts` и без потери lease) и уступает слот. Прерывание
+  происходит в точке `await`; незавершённые транзакции SQLite откатываются, повторная
+  обработка опирается на идемпотентность задач. Для задач, которые нельзя прерывать,
+  доступен `preemptible=False`.
+- `IdleFillerPreloader` использует тот же слот с приоритетом opportunistic и общие метрики
+  `resources/system.py` (load/RAM/GPU без дополнительных зависимостей): если идёт диалог,
+  фоновая задача памяти или нагрузка превышает `SPEECH_FILLER_PREGEN_*`, попытка
+  пропускается без очереди. Оппортунистическая задача также прерывается началом диалога и
+  повторяется на следующей итерации.
+- `ModelLifecycle` (`resources/models.py`) читает загруженные модели Ollama (`GET /api/ps`)
+  и Qwen3-TTS (`GET /health`, поле `model_loaded`) и после полного простоя
+  (`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS`, по умолчанию 900 с) выгружает их: Ollama через
+  `/api/generate` с `keep_alive: 0`, Qwen runtime через `POST /unload`. Выгрузка не
+  выполняется, если есть foreground, фоновый слот, ожидающие задачи или готовая очередь
+  памяти. Следующий запрос загружает модель заново у провайдера. VRAM/RAM GPU читаются в
+  `SystemResources` (`gpu_memory_used_mb`, `gpu_memory_total_mb`) из NVIDIA/DRM, если доступно.
+- `LinuxProcessProbe` (`resources/system.py`) читает `/proc` и находит процессы Ollama
+  (`ollama serve`/`ollama runner`) и Qwen runtime (`qwen_ggml_service.py`), считая RSS и CPU
+  по разнице тиков между опросами. Без `RESOURCE_PROCESS_MONITOR_ENABLED=false` координатор
+  получает процессный probe. Если заданы `RESOURCE_PROCESS_RSS_BUDGET_MB` или
+  `RESOURCE_PROCESS_CPU_BUDGET_PERCENT` (по умолчанию 0 — без бюджета) и суммарное потребление
+  выше порога, фон не допускается (`resources:process-memory` / `resources:process-cpu`),
+  а ожидающие задачи перепроверяют допуск по таймеру. Foreground бюджет не проверяет.
+- Снимок состояния возвращается в `GET /api/v1/health`: `resources` (`background_kind`,
+  `background_priority`, `waiting`, `preemptions`, `processes`, `blocked_reason`) и `models`
+  (загруженные модели Ollama, флаг и режим Qwen, счётчик выгрузок). При
+  `RESOURCE_COORDINATOR_ENABLED=false` координатор не подключается и сохраняется прежнее
+  поведение; `RESOURCE_MODEL_LIFECYCLE_ENABLED=false` отключает только выгрузку моделей,
+  `RESOURCE_PROCESS_MONITOR_ENABLED=false` — только наблюдение за процессами. Жёсткие
+  лимиты CPU/RAM на уровне ОС (cgroups/rlimit) не ставятся; native `_synthesis_lock` TTS
+  runtime остаётся страховкой от гонки с филлером.
 
 ## Airi Setup Wizard
 

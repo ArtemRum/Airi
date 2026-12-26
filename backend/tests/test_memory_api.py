@@ -172,7 +172,8 @@ def test_jobs_audit_diagnostics_and_consolidation(client: TestClient) -> None:
 
     run = client.post("/api/v1/memory/consolidations/run")
     assert run.status_code == 200
-    assert "stats" in run.json()["detail"] or run.json()["detail"].get("skipped") is True
+    detail = run.json()["detail"]
+    assert detail.get("skipped") is True or "duplicates" in detail
     assert client.get("/api/v1/memory/runs").json()
     assert client.get("/api/v1/memory/audit", params={"item_id": item["id"]}).json()
 

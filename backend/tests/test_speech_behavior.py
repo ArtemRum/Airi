@@ -7,13 +7,13 @@ import uuid
 import wave
 from pathlib import Path
 
-from companion.core.config import Settings
 from companion.api.voice_routes import speech_metrics
-from companion.voice.services.playback_tracker import PlaybackTracker
+from companion.core.config import Settings
 from companion.voice.config import VoiceConfig
 from companion.voice.errors import TTSSynthesisError
-from companion.voice.services.voice_output import EventWriter, VoiceOperation
 from companion.voice.manager import VoiceManager
+from companion.voice.services.playback_tracker import PlaybackTracker
+from companion.voice.services.voice_output import EventWriter, VoiceOperation
 from companion.voice.speech.behavior import SpeechBehavior
 from companion.voice.speech.library import DEFAULT_PHRASES_FILE, FillerLibrary, read_filler_phrases
 from companion.voice.speech.metrics import SpeechMetrics
@@ -211,9 +211,11 @@ async def test_fast_next_segment_does_not_trigger_filler(tmp_path: Path) -> None
     assert metrics.counters.fillers_played == 0
 
 
-async def test_exactly_one_filler_is_used_for_each_long_gap(tmp_path: Path) -> None:
+async def test_max_fillers_per_response_limits_inserts(tmp_path: Path) -> None:
     settings = make_settings(tmp_path, speech_max_fillers_per_response=1)
-    operation, writer, tracker, behavior, metrics = build_operation(settings, FakeTTS(), sleep_s=0.7)
+    operation, writer, tracker, behavior, metrics = build_operation(
+        settings, FakeTTS(), sleep_s=0.7
+    )
     operation.start()
     ids = []
     for index in range(3):
@@ -231,18 +233,16 @@ async def test_exactly_one_filler_is_used_for_each_long_gap(tmp_path: Path) -> N
         await operation.wait_fillers()
     await operation.finish_generation()
 
-    # Старый глобальный лимит не должен оставлять вторую долгую паузу пустой.
-    assert metrics.counters.fillers_played == 2
+    # За один ответ проигрывается не больше одной вставки при лимите 1.
+    assert metrics.counters.fillers_played == 1
 
 
-async def test_each_long_gap_gets_one_filler_even_with_legacy_gap_limit(tmp_path: Path) -> None:
+async def test_min_segments_between_fillers_limits_inserts(tmp_path: Path) -> None:
     settings = make_settings(
         tmp_path,
         speech_max_fillers_per_response=5,
         speech_min_segments_between_fillers=3,
     )
-    # A one-second loop covers each synthetic 700 ms wait. The legacy gap limit
-    # remains accepted in Settings but no longer blocks independent pauses.
     for path in Path(settings.speech_filler_dir).glob("*.wav"):
         make_wav(path, frames=24000)
     operation, writer, tracker, behavior, metrics = build_operation(
@@ -263,16 +263,20 @@ async def test_each_long_gap_gets_one_filler_even_with_legacy_gap_limit(tmp_path
             ),
             timeout=2.0,
         )
-        finish_task = asyncio.create_task(operation.finish_generation()) if segment_id == ids[-1] else None
+        finish_task = (
+            asyncio.create_task(operation.finish_generation())
+            if segment_id == ids[-1]
+            else None
+        )
         await operation.ack(segment_id)
         await operation.wait_fillers()
         if finish_task is not None:
             await finish_task
 
-    # Каждая из четырёх пауз получает максимум один filler; min-segment legacy
-    # setting больше не запрещает заполнять независимые долгие ожидания.
-    assert metrics.counters.fillers_played == 4
-    assert len([item for item in tracker.segments if item.filler]) == 4
+    # Между вставками должно пройти 3 основных сегмента: вставки только после
+    # сегментов 0 и 3.
+    assert metrics.counters.fillers_played == 2
+    assert len([item for item in tracker.segments if item.filler]) == 2
 
 
 async def test_failed_segment_releases_the_next_segment(tmp_path: Path) -> None:
@@ -322,7 +326,9 @@ async def test_failed_segment_releases_the_next_segment(tmp_path: Path) -> None:
 
 async def test_stop_cancels_pending_filler_and_clears_queue(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
-    operation, writer, tracker, behavior, metrics = build_operation(settings, FakeTTS(), sleep_s=0.5)
+    operation, writer, tracker, behavior, metrics = build_operation(
+        settings, FakeTTS(), sleep_s=0.5
+    )
     operation.start()
     first = await operation.on_segment("Первая.", "neutral", "thoughtful")
     await operation.on_segment("Вторая.", "neutral")
@@ -549,8 +555,9 @@ def test_filler_threshold_defaults_to_one_point_two_seconds() -> None:
 
 
 def test_punctuation_adds_natural_pause_variation() -> None:
-    assert VoiceOperation._punctuation_pause_ms("Ты уверен?") > VoiceOperation._punctuation_pause_ms("Привет!")
-    assert VoiceOperation._punctuation_pause_ms("Не спеши…") > VoiceOperation._punctuation_pause_ms("Привет!")
+    short = VoiceOperation._punctuation_pause_ms("Привет!")
+    assert VoiceOperation._punctuation_pause_ms("Ты уверен?") > short
+    assert VoiceOperation._punctuation_pause_ms("Не спеши…") > short
 
 
 
@@ -644,24 +651,24 @@ def test_custom_filler_library_ignores_wav_with_stale_phrase_signature(tmp_path:
 
 
 def test_default_filler_catalog_contains_only_context_free_vocal_loops() -> None:
-    from companion.voice.speech.library import DEFAULT_PHRASES_FILE, FillerLibrary, read_filler_phrases
+    from companion.voice.speech.library import (
+        DEFAULT_PHRASES_FILE,
+        read_filler_phrases,
+    )
 
     phrases = read_filler_phrases(DEFAULT_PHRASES_FILE)
     assert set(phrases) == {"thinking_murmur_loop", "hesitation_vocal_loop"}
     assert all(phrase.mode == "loop" for phrase in phrases.values())
-    assert {phrase.text for phrase in phrases.values()} == {"Hmm.", "Uh."}
+    assert {phrase.text for phrase in phrases.values()} == {"Hmmmm.", "Uuh."}
 
 
 def test_semantic_prerecorded_clauses_are_rejected(tmp_path: Path) -> None:
-    from companion.voice.speech.library import FillerPhrase
-
     make_wav(tmp_path / "thinking_canned_once.wav")
     catalog = tmp_path / "phrases.txt"
     catalog.write_text(
         "thinking_canned_once|thinking|once|Сейчас я подумаю…\n",
         encoding="utf-8",
     )
-    phrases = read_filler_phrases(catalog)
     library = FillerLibrary(tmp_path, phrases_file=catalog)
     assert not library.available("thinking")
 

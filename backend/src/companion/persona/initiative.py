@@ -145,7 +145,7 @@ def _memory_candidate(memory_items: list[dict[str, Any]]) -> tuple[str, str] | N
             continue
         importance = float(item.get("importance", 0.0) or 0.0)
         score = float(item.get("score", 0.0) or 0.0)
-        if importance < 0.4 or score < 0.3:
+        if importance < 0.4 or score <= 0.0:
             continue
         weight = importance * (0.5 + score)
         if best is None or weight > best[0]:

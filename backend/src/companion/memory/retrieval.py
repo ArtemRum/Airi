@@ -66,9 +66,7 @@ class HybridRetriever:
     async def retrieve(
         self, *, query: str, session_id, limit: int
     ) -> list[MemoryContextItem]:
-        candidates = await self._repository.candidates(
-            session_id, self._settings.memory_context_candidate_limit
-        )
+        candidates = await self._repository.candidates(session_id)
         if not candidates:
             return []
         by_id = {str(item.id): item for item in candidates}
@@ -77,21 +75,34 @@ class HybridRetriever:
         fts_ids = await self._fts(query, terms)
         dense_ids = await self._dense(query, by_id)
         fused = self._rrf(fts_ids, dense_ids)
-        if not fused:
+        if fused:
+            fused = self._with_weights(fused, by_id)
+        else:
             fused = self._lexical(terms, candidates)
 
-        # Core Memory всегда присутствует, даже без совпадения с запросом.
-        for item in candidates:
-            if item.kind == "core":
-                fused.setdefault(str(item.id), 0.5)
+        # Core Memory всегда присутствует, даже без совпадения с запросом,
+        # но не более MEMORY_CORE_MAX_ITEMS записей.
+        core_items = sorted(
+            (item for item in candidates if item.kind == "core"),
+            key=lambda item: (-item.importance, -item.confidence),
+        )
+        for item in core_items[: max(0, self._settings.memory_core_max_items)]:
+            item_id = str(item.id)
+            fused[item_id] = max(fused.get(item_id, 0.0), 0.5)
 
         ranked = sorted(fused.items(), key=lambda pair: -pair[1])
         chosen: list[tuple[MemoryItem, float]] = []
         seen_tokens: list[set[str]] = []
+        core_limit = max(0, self._settings.memory_core_max_items)
+        core_chosen = 0
         for item_id, score in ranked:
             item = by_id.get(item_id)
             if item is None:
                 continue
+            if item.kind == "core":
+                if core_chosen >= core_limit:
+                    continue
+                core_chosen += 1
             tokens = _tokens(f"{item.title or ''} {item.content}")
             if any(self._jaccard(tokens, other) > 0.92 for other in seen_tokens):
                 continue  # разнообразие: не возвращаем почти одинаковые записи
@@ -161,7 +172,18 @@ class HybridRetriever:
                     continue
                 scores.append((str(row.memory_item_id), _cosine(query_vector, vector)))
             scores.sort(key=lambda pair: -pair[1])
-            return [item_id for item_id, score in scores if score > 0.01][
+            if not scores:
+                return []
+            top = scores[0][1]
+            # Абсолютный порог отсекает несвязанные запросы (для qwen3-embedding
+            # фоновая близость ~0.3-0.45), относительный — оставляет близкие к лучшему.
+            threshold = max(
+                float(self._settings.memory_search_dense_min_score),
+                top * 0.75,
+            )
+            if top < float(self._settings.memory_search_dense_min_score):
+                return []
+            return [item_id for item_id, score in scores if score >= threshold][
                 : self._settings.memory_search_dense_limit
             ]
         except Exception:
@@ -176,6 +198,27 @@ class HybridRetriever:
                 fused[item_id] = fused.get(item_id, 0.0) + 1.0 / (k + rank)
         return fused
 
+    def _with_weights(
+        self, fused: dict[str, float], by_id: dict[str, MemoryItem]
+    ) -> dict[str, float]:
+        """Добавляет к RRF важность, уверенность, свежесть и приоритет типа."""
+        now = utcnow()
+        weighted: dict[str, float] = {}
+        for item_id, base in fused.items():
+            item = by_id.get(item_id)
+            if item is None:
+                continue
+            age_days = max(0.0, (now - item.updated_at).total_seconds() / 86400.0)
+            freshness = 0.02 / (1.0 + age_days / 30.0)
+            weighted[item_id] = (
+                base
+                + TYPE_PRIORITY.get(item.kind, 0.0)
+                + float(item.importance) * 0.03
+                + float(item.confidence) * 0.015
+                + freshness
+            )
+        return weighted
+
     @staticmethod
     def _lexical(terms: set[str], candidates: list[MemoryItem]) -> dict[str, float]:
         """Резерв без FTS/embeddings: совпадение слов + важность + свежесть."""
@@ -189,7 +232,12 @@ class HybridRetriever:
             if not hits and item.kind != "core":
                 continue
             age = max(0.0, (now - item.updated_at).total_seconds() / 86400)
-            fused[str(item.id)] = hits + item.importance * 0.25 + 1 / (1 + age / 30) * 0.1
+            fused[str(item.id)] = (
+                hits
+                + TYPE_PRIORITY.get(item.kind, 0.0)
+                + item.importance * 0.25
+                + 1 / (1 + age / 30) * 0.1
+            )
         return fused
 
     @staticmethod

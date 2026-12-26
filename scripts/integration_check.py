@@ -32,8 +32,9 @@ async def main() -> None:
 
         models = (await client.get("/api/v1/models")).json()
         print(f"models: {[model['name'] for model in models]}")
-        if not models:
-            raise SystemExit("Нет установленных моделей")
+        chat_models = [model for model in models if "embed" not in model["name"].lower()]
+        if not chat_models:
+            raise SystemExit("Нет установленных chat-моделей Ollama")
 
         session_id = args.session
         if not args.verify_only:
@@ -41,7 +42,7 @@ async def main() -> None:
                 created = await client.post("/api/v1/sessions")
                 created.raise_for_status()
                 session_id = created.json()["id"]
-            model = args.model or models[0]["name"]
+            model = args.model or chat_models[0]["name"]
             request_id = str(uuid.uuid4())
             print(f"session={session_id} model={model} request={request_id}")
 
@@ -60,6 +61,9 @@ async def main() -> None:
                 chunks: list[str] = []
                 while True:
                     event = json.loads(await asyncio.wait_for(socket.recv(), timeout=120))
+                    if "request_id" not in event:
+                        # Память и персона публикуют служебные события без request_id.
+                        continue
                     if event["request_id"] != request_id:
                         raise AssertionError("request_id не совпадает")
                     if event["type"] == "chat.started":

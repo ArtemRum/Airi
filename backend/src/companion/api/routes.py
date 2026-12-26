@@ -1,19 +1,25 @@
 """REST API для состояния, моделей и разговоров."""
 
 import uuid
+from dataclasses import asdict
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from companion.api.deps import get_database, get_provider, get_settings
 from companion.core.config import Settings
 from companion.db.repositories import MessageRepository, SessionRepository
 from companion.db.session import Database
 from companion.llm.protocol import LLMProvider
+from companion.resources.coordinator import ResourceCoordinator
+from companion.resources.models import ModelLifecycle
 from companion.schemas.chat import (
     HealthResponse,
+    LoadedOllamaModel,
     MessageRead,
     ModelInfo,
+    ModelStatus,
     OllamaHealth,
+    ResourceStatus,
     SessionCreate,
     SessionRead,
 )
@@ -23,13 +29,40 @@ router = APIRouter(prefix="/api/v1")
 
 @router.get("/health", response_model=HealthResponse)
 async def health(
+    request: Request,
     settings: Settings = Depends(get_settings),
     provider: LLMProvider = Depends(get_provider),
 ) -> HealthResponse:
     # Ollama может быть недоступна — backend при этом продолжает работать
     available = await provider.health_check()
+    coordinator: ResourceCoordinator | None = getattr(
+        request.app.state, "resource_coordinator", None
+    )
+    resources = (
+        ResourceStatus(**asdict(coordinator.snapshot())) if coordinator is not None else None
+    )
+    lifecycle = getattr(request.app.state, "model_lifecycle", None)
+    models = None
+    if isinstance(lifecycle, ModelLifecycle):
+        snapshot = lifecycle.status
+        models = ModelStatus(
+            ollama=[
+                LoadedOllamaModel(
+                    name=item.name,
+                    size_mb=item.size_mb,
+                    vram_mb=item.vram_mb,
+                    expires_at=item.expires_at,
+                )
+                for item in snapshot.ollama
+            ],
+            qwen_loaded=snapshot.qwen.loaded,
+            qwen_mode=snapshot.qwen.mode,
+            unloads=snapshot.unloads,
+        )
     return HealthResponse(
-        ollama=OllamaHealth(available=available, base_url=settings.ollama_base_url)
+        ollama=OllamaHealth(available=available, base_url=settings.ollama_base_url),
+        resources=resources,
+        models=models,
     )
 
 

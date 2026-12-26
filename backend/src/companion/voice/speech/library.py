@@ -76,11 +76,11 @@ def _is_nonlexical_vocalization(text: str) -> bool:
     if not normalized or len(normalized) > 24:
         return False
     # Hmm/Uh are intentionally synthesized as whole interjections in English.
-    # Repeated Cyrillic letters remain accepted for manually supplied legacy catalogs,
-    # but are no longer used by the default generator because Qwen split them apart.
-    return normalized in {"hmm", "hm", "uh", "um"} or bool(
-        re.fullmatch(r"(?:м+|э+|е+|а+|хм+)+", normalized)
-    )
+    # Допускаем протяжное написание из текущего каталога (Hmmmm./Uuh.), а также
+    # повторения кириллических вокализаций из ручных legacy-каталогов.
+    if re.fullmatch(r"h+m+|u+h+|u+m+", normalized):
+        return True
+    return bool(re.fullmatch(r"(?:м+|э+|е+|а+|хм+)+", normalized))
 
 
 class FillerLibrary:
@@ -106,7 +106,9 @@ class FillerLibrary:
         try:
             phrases = read_filler_phrases(self._phrases_file)
         except (OSError, UnicodeError, ValueError):
-            LOGGER.exception("Не удалось прочитать каталог голосовых заполнителей: %s", self._phrases_file)
+            LOGGER.exception(
+                "Не удалось прочитать каталог голосовых заполнителей: %s", self._phrases_file
+            )
             return
         manifest: dict[str, str] = {}
         if self._require_manifest:

@@ -20,6 +20,7 @@ from companion.schemas.events import (
 from companion.voice.config import VoiceConfig
 from companion.voice.errors import TTSSynthesisError, VoiceError
 from companion.voice.providers.tts_protocol import AudioChunk, TTSProvider
+from companion.voice.services.emotion import EMOTIONS, build_voice_instruction
 from companion.voice.services.playback_tracker import PlaybackTracker
 from companion.voice.speech.behavior import SpeechBehavior
 from companion.voice.speech.library import FillerAudio
@@ -98,6 +99,10 @@ class VoiceOperation:
         self._gates: dict[str, _SegmentGate] = {}
         self._behavior_speech: dict[str, SegmentSpeech] = {}
         self._segment_text: dict[str, str] = {}
+        self._segment_order: dict[str, int] = {}
+        self._next_segment_order = 0
+        self._fillers_sent = 0
+        self._last_filler_order: int | None = None
         self._next_segment: dict[str, str] = {}
         self._last_main_segment_id: str | None = None
         self._stopped = asyncio.Event()
@@ -155,6 +160,8 @@ class VoiceOperation:
         )
         self._behavior_speech[segment.id] = speech
         self._segment_text[segment.id] = text
+        self._segment_order[segment.id] = self._next_segment_order
+        self._next_segment_order += 1
         self._behavior.metrics.counters.segments += 1
 
         gate = _SegmentGate(
@@ -280,7 +287,21 @@ class VoiceOperation:
                 return
 
             filler_kind = self._behavior.filler_kind(previous_speech)
-            if filler_kind == "none" or not self._behavior.can_fill(previous_speech):
+            previous_order = (
+                self._segment_order.get(gate.previous_id)
+                if gate.previous_id is not None
+                else None
+            )
+            segments_since_filler = (
+                previous_order - self._last_filler_order
+                if previous_order is not None and self._last_filler_order is not None
+                else None
+            )
+            if filler_kind == "none" or not self._behavior.can_fill(
+                previous_speech,
+                fillers_sent=self._fillers_sent,
+                segments_since_filler=segments_since_filler,
+            ):
                 self._behavior.note_skip()
                 await gate.ready.wait()
                 return
@@ -295,6 +316,9 @@ class VoiceOperation:
 
             self._behavior.note_wait()
             loop_segment_id = await self._send_filler(filler, previous_speech)
+            if loop_segment_id is not None:
+                self._fillers_sent += 1
+                self._last_filler_order = previous_order
             if loop_segment_id is not None and filler.loop:
                 # Клиент зацикливает один PCM-образец. Закрываем сегмент только тогда,
                 # когда следующая фраза целиком готова и можно мягко остановить loop.
@@ -484,7 +508,20 @@ class VoiceOperation:
             self._behavior.metrics.segment(segment_id, "synthesize_start")
             audio = bytearray()
             audio_meta: AudioChunk | None = None
-            settings = {**self._settings, "emotion": emotion, "delivery": speech.delivery}
+            instruction = ""
+            if self._config.speech_delivery_instructions_enabled:
+                instruction = build_voice_instruction(
+                    str(self._settings.get("voice_description") or ""),
+                    emotion if emotion in EMOTIONS else "neutral",
+                    speed=float(self._settings.get("speed", self._config.tts_speed)),
+                    delivery=speech.delivery,
+                )
+            settings = {
+                **self._settings,
+                "emotion": emotion,
+                "delivery": speech.delivery,
+                "instruction": instruction,
+            }
 
             try:
                 # Весь PCM одной фразы собирается до отправки. Frontend получает
@@ -547,10 +584,14 @@ class VoiceOperation:
                 )
             except asyncio.CancelledError:
                 raise
-            except VoiceError:
+            except VoiceError as exc:
                 self._behavior.metrics.counters.failed_segments += 1
                 self._tracker.discard(segment_id)
                 self._release_successor(segment_id)
+                if exc.code != "TTS_SYNTHESIS_FAILED":
+                    # Инфраструктурная ошибка провайдера завершает озвученный ответ
+                    # ошибкой; ошибка синтеза отдельного сегмента лишь пропускает его.
+                    self._error = exc
             except Exception as exc:
                 self._behavior.metrics.counters.failed_segments += 1
                 logger.exception("TTS synthesis failed for segment %s", segment_id)

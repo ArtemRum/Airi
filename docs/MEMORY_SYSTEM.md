@@ -7,8 +7,8 @@
 
 | Уровень | Хранение | Политика |
 |---|---|---|
-| Short-term | Таблица `messages`, окно `HISTORY_LIMIT` | Не дублируется в memory_items |
-| Working | `memory_items.kind="working"`, `expires_at` | TTL 1 день; консолидация архивирует устаревшие |
+| Short-term | Таблица `messages`, окно `HISTORY_LIMIT` + `HISTORY_TOKEN_BUDGET` | Старые сообщения сжимаются в системную сводку; не дублируется в memory_items |
+| Working | `memory_items.kind="working"`, `expires_at` | TTL `MEMORY_WORKING_TTL_HOURS` (по умолчанию 24 ч); консолидация архивирует устаревшие |
 | Episodic | `kind="episodic"` | Создаётся один раз на завершённый ход (текст или голос) |
 | Semantic | `kind="semantic"` | Устойчивые факты; candidate → active при нескольких источниках |
 | Procedural | `kind="procedural"` | Извлекаемые рабочие процедуры |
@@ -51,21 +51,36 @@ chat.send (текст или голос)
 - Вопросы, гипотезы и творческие тексты не превращаются в факты; одноразовые реплики
   получают `status="candidate"` и низкую уверенность.
 - Секреты (токены, пароли, API-ключи) отбрасываются даже если модель их вернула.
-- Недоступность LLM: сохраняется только факт завершённого разговора (эпизод).
+- Недоступность LLM, таймаут (`MEMORY_EXTRACTION_TIMEOUT`), невалидный JSON или ошибка
+  Pydantic не скрываются как `completed` с `facts: 0`: `extract_turn` завершается
+  ошибкой, ход получает статус `failed`, задача повторяется с задержкой
+  `MEMORY_EXTRACTION_RETRY_DELAY` до `MEMORY_JOB_MAX_ATTEMPTS`, а причина остаётся в
+  `last_error`/`result_json` (`extraction: ok | skipped_short | disabled`). Эпизод
+  сохраняется всегда и при повторной попытке дедуплицируется. Валидный ответ
+  `{"facts": []}` считается успешным извлечением с нулём фактов.
+- `MEMORY_CAPTURE_ENABLED=false` отключает автоматическую запись ходов (`record_turn`).
 
 ## 4. Поиск
 
 1. **FTS5** — виртуальная таблица `memory_fts(item_id UNINDEXED, title, content, summary, tags)`;
-   синхронизация при создании, изменении, архивировании, удалении; `ORDER BY rank` (BM25).
+   синхронизация при создании, изменении и удалении; `ORDER BY rank` (BM25). Архивные и
+   candidate-записи могут оставаться в FTS5 для целостности диагностики/backfill, но
+   исключаются из поиска на уровне кандидатов (`status="active"` и не истекли).
 2. **Embeddings** — `EmbeddingProvider` с реализацией `OllamaEmbeddingProvider`
    (`POST /api/embed`). Векторы хранятся в `memory_embeddings` (JSON-массив), уникальность
-   `(item_id, model)`, инвалидация по `text_hash` при изменении текста.
+   `(item_id, model)`, инвалидация по `text_hash` при изменении текста. Dense-поиск
+   отсекает нерелевантные результаты по `MEMORY_SEARCH_DENSE_MIN_SCORE` (по умолчанию 0.5)
+   и относительному порогу 0.75 от лучшего cosine: запрос без смысловой близости не
+   подмешивает случайные записи.
 3. **RRF** — `score = Σ 1/(k + rank)` по ранжированным спискам FTS и dense; k из
-   `MEMORY_SEARCH_RRF_K`. Добавляются важность, уверенность, свежесть и приоритет типа
-   (core → working → prospective → semantic → episodic). Свежесть не вытесняет важные
-   старые записи. Почти одинаковые результаты отсекаются по Jaccard > 0.92.
+   `MEMORY_SEARCH_RRF_K`. К RRF добавляются приоритет типа
+   (core → working → prospective → semantic → episodic), важность (×0.03),
+   уверенность (×0.015) и ограниченная свежесть (≤0.02, не вытесняет важные старые
+   записи). Core Memory всегда добавляется (до `MEMORY_CORE_MAX_ITEMS`), но не более
+   лимита. Почти одинаковые результаты отсекаются по Jaccard > 0.92.
 4. **Деградация** — без embedding-модели работает FTS5; при ошибке FTS — lexical fallback;
-   обычный чат продолжает работать при любом сбое поиска.
+   обычный чат продолжает работать при любом сбое поиска. `GET /memory/search` ограничивает
+   число результатов `MEMORY_SEARCH_MAX_RESULTS`.
 
 Кандидаты для поиска — все активные неистёкшие записи, включая извлечённые в предыдущих
 сессиях: память локальная и однопользовательская, поэтому новый разговор видит накопленные
@@ -119,11 +134,25 @@ FTS5 восстанавливается `fts_rebuild()` (перестраива�
 `POST /api/v1/memory/consolidations` ставит задачу в очередь; `POST .../run` выполняет
 синхронно. Планировщик запускает консолидацию после периода бездействия и периодически.
 
-Операции: слияние дубликатов (`supersedes`), повышение multi-source кандидатов до active,
-архивация устаревших working-записей, предложения Core Memory, обновление FTS и очередь
-эмбеддингов. Идемпотентность: `memory_consolidation_runs.input_signature` (хеш входных
-записей) + уникальные связи + проверка статусов. Повторный запуск не создаёт дубликаты
-и не переписывает историю.
+Операции: слияние дубликатов (`supersedes`) с переносом их источников к keeper,
+повышение multi-source кандидатов до active, архивация устаревших working-записей,
+предложения Core Memory, обновление FTS и очередь эмбеддингов. Идемпотентность:
+`memory_consolidation_runs.input_signature` (хеш входных записей) + уникальные связи +
+проверка статусов. Повторный запуск не создаёт дубликаты и не переписывает историю.
+Повторное извлечение того же факта из другой сессии теперь реально накапливает источники
+у keeper, поэтому `candidate → active` достижим без ручного редактирования.
+
+Нечёткие дубликаты (`semantic`/`procedural` одного типа) ищутся по лексическому сходству
+слов (Jaccard, порог `MEMORY_CONSOLIDATION_LLM_DEDUP_MIN_SIMILARITY`), затем пара
+сравнивается через локальный `LLMProvider`: модель возвращает строгий JSON
+`{same_fact, confidence}`, проверяемый Pydantic. Слияние происходит только при
+`same_fact=true` и `confidence >= MEMORY_CONSOLIDATION_LLM_DEDUP_MIN_CONFIDENCE`;
+источники переносятся keeper, запись помечается `superseded` со связью `supersedes`,
+в статистике растут `llm_compared` и `llm_duplicates`. Ошибка или недоступность LLM
+не ломает консолидацию и не сливает записи. Число пар за проход ограничено
+`MEMORY_CONSOLIDATION_LLM_DEDUP_MAX_PAIRS`, модель —
+`MEMORY_CONSOLIDATION_LLM_DEDUP_MODEL` (пусто — первая chat-модель Ollama).
+Отключается через `MEMORY_CONSOLIDATION_LLM_DEDUP_ENABLED=false`.
 
 ## 6. Prospective Memory
 
@@ -140,7 +169,10 @@ lease с восстановлением после перезапуска, де�
 `embed_item`, `consolidate`, `prospective_check`. Тяжёлая работа не блокирует ChatService.
 Для `embed_item` дедупликация включает также `completed` и `failed` (ключ с `text_hash`);
 для остальных видов задач семантика не изменена. Временные ошибки embedding возвращают
-задачу в `queued` с задержкой, постоянные — в `failed`.
+задачу в `queued` с задержкой, постоянные — в `failed`. `extract_turn` при ошибке LLM/JSON
+повторяется с `MEMORY_EXTRACTION_RETRY_DELAY`; `max_attempts` берётся из
+`MEMORY_JOB_MAX_ATTEMPTS`. Плановый `consolidate` ставится только при наличии завершённых
+ходов и после периода бездействия, а не сразу при пустом старте.
 
 ## 8. Безопасность и аудит
 
@@ -156,10 +188,18 @@ lease с восстановлением после перезапуска, де�
 
 ## 9. Настройки (только через Settings/.env)
 
-`MEMORY_ENABLED`, `MEMORY_CONTEXT_*`, `MEMORY_CAPTURE_*`, `MEMORY_EXTRACTION_*`,
+`MEMORY_ENABLED`, `MEMORY_CONTEXT_*`, `MEMORY_CAPTURE_*` (`MEMORY_CAPTURE_ENABLED`,
+`MEMORY_CAPTURE_MIN_CHARS`, `MEMORY_WORKING_TTL_HOURS` — срок `working` по умолчанию,
+0 — без автоматического срока), `MEMORY_EXTRACTION_*` (`MEMORY_EXTRACTION_ENABLED`,
+`MEMORY_EXTRACTION_MODEL`, `MEMORY_EXTRACTION_TIMEOUT`, `MEMORY_EXTRACTION_RETRY_DELAY`,
+`MEMORY_EXTRACTION_MIN_CHARS`, `MEMORY_EXTRACTION_MAX_ITEMS`),
 `MEMORY_EMBEDDING_MODEL` (пусто = семантический поиск выключен), `MEMORY_EMBEDDING_DIMENSION`,
 `MEMORY_EMBEDDING_TIMEOUT`, `MEMORY_EMBEDDING_RETRY_DELAY` (задержка повтора задачи
-индексации при временной ошибке Ollama), `MEMORY_SEARCH_*`, `MEMORY_JOB_*`, `MEMORY_CONSOLIDATION_*`,
+индексации при временной ошибке Ollama), `MEMORY_SEARCH_DENSE_MIN_SCORE`,
+`MEMORY_SEARCH_MAX_RESULTS`, `MEMORY_CORE_MAX_ITEMS`, `MEMORY_JOB_*`
+(`MEMORY_JOB_MAX_ATTEMPTS` теперь учитывается при постановке задач,
+`MEMORY_JOB_MIN_FREE_MEMORY_MB` задаёт порог свободной RAM для фонового воркера),
+`MEMORY_CONSOLIDATION_*` (включая `MEMORY_CONSOLIDATION_LLM_DEDUP_*`),
 `MEMORY_PROSPECTIVE_CHECK_INTERVAL`. Используется существующий `OLLAMA_BASE_URL`.
 
 Airi Setup Wizard (вопрос №6) сохраняет выбранные категории памяти и режим автозахвата
@@ -185,6 +225,17 @@ Airi Setup Wizard (вопрос №6) сохраняет выбранные ка
 `GET /memory/jobs`, `/memory/runs`, `/memory/audit` — детали. В Memory Browser счётчики
 показываются раздельно, диагностика обновляется раз в 20 с и по кнопке «Обновить».
 
+Фоновые задачи (`extract_turn`, `embed_item`, `consolidate`, `prospective_check`) не
+запускаются во время активного чата, голосовой сессии, TTS/STT или интерактивного поиска
+памяти: `JobRunner` получает единственный фоновый слот через `ResourceCoordinator` и
+захватывает задачи по одной только после допуска, поэтому ожидание не расходует lease
+очереди и не увеличивает `attempts`. Задачи `extract_turn` и `embed_item` имеют приоритет
+`high`, `consolidate` и `prospective_check` — `background`. Начало диалога прерывает
+текущую фоновую задачу через `BackgroundPreempted`; `JobRunner` возвращает её в очередь
+через `release_job` без расхода попытки, и она продолжится после паузы. Снимок
+координатора доступен в `GET /api/v1/health` (`resources`), отключение — через
+`RESOURCE_COORDINATOR_ENABLED=false` (см. [ARCHITECTURE.md](ARCHITECTURE.md)).
+
 Проверенный жизненный цикл записи: создание → FTS5 → `embed_item` → JobRunner → Ollama →
 вектор в SQLite → гибридный поиск. Повторное сохранение того же текста дедуплицируется по
 ключу с `text_hash`, изменение текста создаёт новую задачу и новый вектор, удаление чистит
@@ -192,6 +243,8 @@ FTS, embeddings и источники. Тесты покрывают поиск 
 результат найден dense-частью) и повторное использование факта из предыдущей сессии в новом разговоре.
 
 Ограничения: один пользователь без разделения прав; LLM-извлечение требует установленной
-модели Ollama; при её отсутствии работают эпизоды и FTS5; готового UI для импорта/экспорта
-нет; автоматического изменения личности Airi нет; Screen Sleep Engine не переписывает
-Core Memory без подтверждения.
+модели Ollama; при её отсутствии работают эпизоды и FTS5; автоматического изменения
+личности Airi нет; Screen Sleep Engine не переписывает Core Memory без подтверждения.
+Memory Browser поддерживает поиск, вкладки/фильтр минимальной важности, редактирование,
+архив/восстановление, удаление, просмотр и добавление/удаление связей, Core suggestions,
+диагностику, ручную консолидацию и экспорт/импорт JSON с предпросмотром и подтверждением.
