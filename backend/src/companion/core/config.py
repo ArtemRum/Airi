@@ -90,6 +90,8 @@ class Settings(BaseSettings):
     memory_capture_max_chars: int = 1200
     memory_capture_importance: float = Field(default=0.6, ge=0.0, le=1.0)
     memory_capture_confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+    # TTL рабочих заметок по умолчанию; 0 — не назначать срок автоматически.
+    memory_working_ttl_hours: float = 24.0
 
     # Извлечение фактов через LLM (используется существующий LLMProvider)
     memory_extraction_enabled: bool = True

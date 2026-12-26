@@ -111,8 +111,18 @@ class MemoryService:
 
     # --- CRUD -------------------------------------------------------------
 
+    def _working_expiry(self) -> datetime | None:
+        hours = self._settings.memory_working_ttl_hours
+        if hours <= 0:
+            return None
+        return utcnow() + timedelta(hours=hours)
+
     async def create(self, payload: MemoryItemCreate, *, actor: str = "user") -> MemoryItemRead:
         values = payload.model_dump(exclude={"metadata", "sources"})
+        if payload.kind == "working" and payload.expires_at is None:
+            expires_at = self._working_expiry()
+            if expires_at is not None:
+                values["expires_at"] = expires_at
         values["metadata_json"] = payload.metadata.model_dump()
         sources = [source.model_dump() for source in payload.sources]
         dedup_key = make_dedup_key(payload.kind, payload.content, payload.session_id)
@@ -458,7 +468,7 @@ class MemoryService:
                 except ValueError:
                     expires_at = None
         if fact.category == "working":
-            expires_at = utcnow() + timedelta(days=1)
+            expires_at = self._working_expiry()
         payload = MemoryItemCreate(
             kind=fact.category,
             content=fact.content,

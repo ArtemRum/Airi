@@ -8,7 +8,7 @@
 | Уровень | Хранение | Политика |
 |---|---|---|
 | Short-term | Таблица `messages`, окно `HISTORY_LIMIT` | Не дублируется в memory_items |
-| Working | `memory_items.kind="working"`, `expires_at` | TTL 1 день; консолидация архивирует устаревшие |
+| Working | `memory_items.kind="working"`, `expires_at` | TTL `MEMORY_WORKING_TTL_HOURS` (по умолчанию 24 ч); консолидация архивирует устаревшие |
 | Episodic | `kind="episodic"` | Создаётся один раз на завершённый ход (текст или голос) |
 | Semantic | `kind="semantic"` | Устойчивые факты; candidate → active при нескольких источниках |
 | Procedural | `kind="procedural"` | Извлекаемые рабочие процедуры |
@@ -189,7 +189,8 @@ lease с восстановлением после перезапуска, де�
 ## 9. Настройки (только через Settings/.env)
 
 `MEMORY_ENABLED`, `MEMORY_CONTEXT_*`, `MEMORY_CAPTURE_*` (`MEMORY_CAPTURE_ENABLED`,
-`MEMORY_CAPTURE_MIN_CHARS`), `MEMORY_EXTRACTION_*` (`MEMORY_EXTRACTION_ENABLED`,
+`MEMORY_CAPTURE_MIN_CHARS`, `MEMORY_WORKING_TTL_HOURS` — срок `working` по умолчанию,
+0 — без автоматического срока), `MEMORY_EXTRACTION_*` (`MEMORY_EXTRACTION_ENABLED`,
 `MEMORY_EXTRACTION_MODEL`, `MEMORY_EXTRACTION_TIMEOUT`, `MEMORY_EXTRACTION_RETRY_DELAY`,
 `MEMORY_EXTRACTION_MIN_CHARS`, `MEMORY_EXTRACTION_MAX_ITEMS`),
 `MEMORY_EMBEDDING_MODEL` (пусто = семантический поиск выключен), `MEMORY_EMBEDDING_DIMENSION`,

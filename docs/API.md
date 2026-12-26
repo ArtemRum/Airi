@@ -345,8 +345,9 @@ embeddings работает FTS5, при ошибке FTS — lexical fallback.
 `summary` (≤2000), `importance`/`confidence` (0..1), `status` (по умолчанию `active`),
 `occurred_at`, `expires_at`, `session_id`, `metadata` (`tags` до 20, `details` до 20),
 `sources` (до 10). Источник: `source_type`, `source_id`, `source_excerpt`, `evidence_type`.
-Ответ — 201 и созданная запись. Повтор того же `kind`+`content` в той же сессии —
-409 `MEMORY_DUPLICATE`.
+Ответ — 201 и созданная запись. Если `kind=working` и `expires_at` не передан, срок
+назначается через `MEMORY_WORKING_TTL_HOURS` (по умолчанию 24 ч; `0` — без срока).
+Повтор того же `kind`+`content` в той же сессии — 409 `MEMORY_DUPLICATE`.
 
 ### PATCH /api/v1/memory/{id}
 
