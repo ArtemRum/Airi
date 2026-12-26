@@ -157,6 +157,14 @@ class Settings(BaseSettings):
     memory_consolidation_llm_dedup_max_pairs: int = 5
     memory_consolidation_llm_dedup_min_confidence: float = 0.8
 
+    # Дневник Airi: LLM-сводка прошедших дней в Sleep Engine
+    memory_diary_enabled: bool = True
+    memory_diary_model: str = ""  # пусто — модель извлечения или первая chat-модель Ollama
+    memory_diary_timeout: float = 60.0
+    memory_diary_max_chars: int = Field(default=1200, ge=50, le=4000)
+    memory_diary_max_days_per_run: int = Field(default=3, ge=1, le=30)
+    memory_diary_max_input_chars: int = Field(default=6000, ge=500, le=30000)
+
 
 @lru_cache
 def get_settings() -> Settings:

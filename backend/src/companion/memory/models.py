@@ -274,6 +274,29 @@ class MemoryConsolidationRun(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class MemoryDiaryEntry(Base):
+    """Запись дневника Airi за локальную дату, обновляемая Sleep Engine через LLM.
+
+    Хранится отдельно от memory_items: дневник — производная сводка дня, а не
+    факт для поиска. ``source_hash`` не даёт повторно вызывать LLM, пока ходы
+    дня не изменились.
+    """
+
+    __tablename__ = "memory_diary_entries"
+    __table_args__ = (Index("ix_memory_diary_entries_date", "entry_date", unique=True),)
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    entry_date: Mapped[str] = mapped_column(String(10))
+    content: Mapped[str] = mapped_column(Text)
+    source_hash: Mapped[str] = mapped_column(String(64))
+    source_count: Mapped[int] = mapped_column(default=0)
+    model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+
 class BackgroundJob(Base):
     """Лёгкая persistent queue для фоновой работы Memory Engine."""
 

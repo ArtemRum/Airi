@@ -19,6 +19,7 @@ from companion.memory.models import (
     BackgroundJob,
     MemoryAudit,
     MemoryConsolidationRun,
+    MemoryDiaryEntry,
     MemoryEmbedding,
     MemoryEntity,
     MemoryItem,
@@ -76,6 +77,74 @@ class MemoryStore:
     async def last_activity(self) -> datetime | None:
         async with self._db.session() as session:
             return await session.scalar(select(func.max(MemoryTurn.created_at)))
+
+    async def all_turns(self, limit: int = 2000) -> list[MemoryTurn]:
+        """Все завершённые ходы для дневника, от старых к новым."""
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(MemoryTurn).order_by(MemoryTurn.created_at.desc()).limit(limit)
+            )
+            return list(reversed(list(result.scalars().all())))
+
+    # --- Дневник -----------------------------------------------------------
+
+    async def get_diary_entry(self, entry_date: str) -> MemoryDiaryEntry | None:
+        async with self._db.session() as session:
+            return await session.scalar(
+                select(MemoryDiaryEntry).where(MemoryDiaryEntry.entry_date == entry_date)
+            )
+
+    async def list_diary_entries(self, limit: int = 50) -> list[MemoryDiaryEntry]:
+        async with self._db.session() as session:
+            result = await session.execute(
+                select(MemoryDiaryEntry)
+                .order_by(MemoryDiaryEntry.entry_date.desc())
+                .limit(limit)
+            )
+            return list(result.scalars().all())
+
+    async def upsert_diary_entry(
+        self,
+        *,
+        entry_date: str,
+        content: str,
+        source_hash: str,
+        source_count: int,
+        model: str | None,
+    ) -> MemoryDiaryEntry:
+        async with self._db.session() as session:
+            entry = await session.scalar(
+                select(MemoryDiaryEntry).where(MemoryDiaryEntry.entry_date == entry_date)
+            )
+            if entry is None:
+                entry = MemoryDiaryEntry(
+                    entry_date=entry_date,
+                    content=content,
+                    source_hash=source_hash,
+                    source_count=source_count,
+                    model=model,
+                )
+                session.add(entry)
+            else:
+                entry.content = content
+                entry.source_hash = source_hash
+                entry.source_count = source_count
+                entry.model = model
+                entry.updated_at = utcnow()
+            await session.flush()
+            entry_id = entry.id
+        saved = None
+        async with self._db.session() as session:
+            saved = await session.get(MemoryDiaryEntry, entry_id)
+        assert saved is not None
+        return saved
+
+    async def clear_diary(self) -> int:
+        async with self._db.session() as session:
+            rows = list((await session.scalars(select(MemoryDiaryEntry))).all())
+            for row in rows:
+                await session.delete(row)
+            return len(rows)
 
     # --- Очередь фоновых задач --------------------------------------------
 

@@ -155,6 +155,16 @@ export interface MemoryImportResult {
   relations: number
 }
 
+export interface MemoryDiaryEntry {
+  id: string
+  entry_date: string
+  content: string
+  source_count: number
+  model: string | null
+  created_at: string
+  updated_at: string
+}
+
 export interface MemoryCreatePayload {
   kind: MemoryKind
   content: string
@@ -163,6 +173,7 @@ export interface MemoryCreatePayload {
   importance?: number
   confidence?: number
   status?: MemoryStatus
+  expires_at?: string | null
   session_id?: string | null
   metadata?: Partial<MemoryMetadata>
 }

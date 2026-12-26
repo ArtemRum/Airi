@@ -18,6 +18,7 @@ from companion.schemas.memory import (
     MemoryContextItem,
     MemoryContextPreview,
     MemoryDiagnostics,
+    MemoryDiaryEntryRead,
     MemoryImportRequest,
     MemoryImportResult,
     MemoryItemCreate,
@@ -124,6 +125,14 @@ async def set_prospective_state(
     memory: MemoryService = Depends(get_memory_service),
 ) -> MemoryItemRead:
     return await memory.set_prospective_state(item_id, state)
+
+
+@router.get("/diary", response_model=list[MemoryDiaryEntryRead])
+async def list_diary(
+    limit: int = Query(default=50, ge=1, le=200),
+    memory: MemoryService = Depends(get_memory_service),
+) -> list[MemoryDiaryEntryRead]:
+    return [MemoryDiaryEntryRead(**entry) for entry in await memory.diary_entries(limit)]
 
 
 @router.get("/suggestions", response_model=list[MemorySuggestionRead])

@@ -380,6 +380,9 @@ embeddings работает FTS5, при ошибке FTS — lexical fallback.
 - `GET /api/v1/memory/core` — активные записи Core Memory.
 - `GET /api/v1/memory/prospective` — задачи; `PATCH /api/v1/memory/prospective/{id}?state=...`
   (`pending|active|due|completed|cancelled|expired`).
+- `GET /api/v1/memory/diary?limit=...` — записи дневника Airi (новые даты первыми): `id`,
+  `entry_date`, `content`, `source_count`, `model`, `created_at`, `updated_at`. Дневник
+  обновляется автоматически в `consolidate` через локальную LLM.
 - `POST /api/v1/memory/{id}/archive`, `POST /api/v1/memory/{id}/restore` — архив и восстановление.
 - `GET /api/v1/memory/suggestions` — предложения Core Memory;
   `POST /api/v1/memory/suggestions/{id}/accept|reject` — решение пользователя (принятие

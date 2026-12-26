@@ -20,6 +20,7 @@ from companion.memory.context import MemoryContext, render_memory_block
 from companion.memory.dedup import make_dedup_key
 from companion.memory.dedup import normalize as _normalize
 from companion.memory.dedup import tokens as _tokens
+from companion.memory.diary import DiaryUpdater
 from companion.memory.embeddings import (
     EmbeddingError,
     EmbeddingPermanentError,
@@ -108,6 +109,9 @@ class MemoryService:
             self._bus,
             provider=provider,
             settings=settings,
+        )
+        self._diary = DiaryUpdater(
+            self._store, provider, settings, bus=self._bus
         )
 
     # --- CRUD -------------------------------------------------------------
@@ -715,7 +719,31 @@ class MemoryService:
     # --- Sleep Engine, Prospective, Core ----------------------------------
 
     async def consolidate(self) -> dict[str, Any]:
-        return await self._consolidator.consolidate()
+        stats = await self._consolidator.consolidate()
+        try:
+            diary = await self._diary.update()
+        except Exception as exc:
+            # Дневник — производная запись: его ошибка не отменяет консолидацию.
+            logger.warning("Не удалось обновить дневник памяти: %s", exc)
+            diary = {"updated": 0, "entries": 0, "errors": 1, "error": str(exc)[:200]}
+        if diary.get("updated") or diary.get("errors"):
+            stats = {**stats, "diary": diary}
+        return stats
+
+    async def diary_entries(self, limit: int = 50) -> list[dict[str, Any]]:
+        rows = await self._store.list_diary_entries(limit=limit)
+        return [
+            {
+                "id": str(row.id),
+                "entry_date": row.entry_date,
+                "content": row.content,
+                "source_count": row.source_count,
+                "model": row.model,
+                "created_at": row.created_at.isoformat(),
+                "updated_at": row.updated_at.isoformat(),
+            }
+            for row in rows
+        ]
 
     async def enqueue_consolidation(self) -> dict[str, Any]:
         """Ставит консолидацию в фоновую очередь по ручному запросу."""
@@ -939,6 +967,9 @@ class MemoryService:
         for item in items:
             if await self.delete(item.id):
                 count += 1
-        await self._store.audit("purge_all", actor="user", detail={"count": count})
+        diary = await self._store.clear_diary()
+        await self._store.audit(
+            "purge_all", actor="user", detail={"count": count, "diary": diary}
+        )
         return count
 

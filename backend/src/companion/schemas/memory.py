@@ -248,6 +248,16 @@ class MemoryImportResult(BaseModel):
     relations: int
 
 
+class MemoryDiaryEntryRead(BaseModel):
+    id: uuid.UUID
+    entry_date: str
+    content: str
+    source_count: int
+    model: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class MemoryActionResult(BaseModel):
     ok: bool = True
     detail: dict[str, object] = Field(default_factory=dict)

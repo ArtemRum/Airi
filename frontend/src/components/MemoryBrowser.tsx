@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { Icon } from './Icon'
+import { GoalsTasksPanel } from './GoalsTasksPanel'
+import { MemoryDiaryPanel } from './MemoryDiaryPanel'
 import { useMemoryStore, type MemoryTab } from '../stores/useMemoryStore'
 import { useChatStore } from '../stores/useChatStore'
 import type { MemoryCreatePayload, MemoryItem, MemoryUpdatePayload } from '../memory/types'
@@ -26,6 +28,8 @@ function readFileText(file: File): Promise<string> {
 
 const TABS: { id: MemoryTab; label: string }[] = [
   { id: 'overview', label: 'Обзор' },
+  { id: 'goals', label: 'Цели и задачи' },
+  { id: 'diary', label: 'Дневник' },
   { id: 'episodic', label: 'Эпизоды' },
   { id: 'semantic', label: 'Факты' },
   { id: 'working', label: 'Рабочая' },
@@ -255,6 +259,11 @@ export function MemoryBrowser() {
           ))}
         </nav>
 
+        {store.tab === 'goals' ? (
+          <GoalsTasksPanel />
+        ) : store.tab === 'diary' ? (
+          <MemoryDiaryPanel />
+        ) : (
         <div className="flex min-h-0 flex-1">
           <div className="w-72 shrink-0 overflow-y-auto border-r border-white/[0.06] p-2">
             <button
@@ -510,6 +519,7 @@ export function MemoryBrowser() {
             )}
           </div>
         </div>
+        )}
 
         {store.tab === 'overview' && store.suggestions.length > 0 && (
           <div className="border-t border-white/[0.06] p-3">

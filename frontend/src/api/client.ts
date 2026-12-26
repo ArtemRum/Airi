@@ -20,6 +20,7 @@ import type {
   MemoryContextPreview,
   MemoryCreatePayload,
   MemoryDiagnostics,
+  MemoryDiaryEntry,
   MemoryImportResult,
   MemoryItem,
   MemoryItemDetail,
@@ -203,6 +204,7 @@ export const api = {
   memoryRestore: (id: string) => request<MemoryItem>(`/memory/${id}/restore`, { method: 'POST' }),
   memoryCore: () => request<MemoryItem[]>('/memory/core'),
   memoryProspective: () => request<MemoryItem[]>('/memory/prospective'),
+  memoryDiary: (limit = 50) => request<MemoryDiaryEntry[]>(`/memory/diary?limit=${limit}`),
   memorySetProspective: (id: string, state: string) =>
     request<MemoryItem>(`/memory/prospective/${id}?state=${state}`, { method: 'PATCH' }),
   memorySuggestions: () => request<MemorySuggestion[]>('/memory/suggestions'),

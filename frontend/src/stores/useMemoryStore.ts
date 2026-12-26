@@ -7,6 +7,7 @@ import type {
   MemoryContextPreview,
   MemoryCreatePayload,
   MemoryDiagnostics,
+  MemoryDiaryEntry,
   MemoryImportResult,
   MemoryItem,
   MemoryItemDetail,
@@ -24,6 +25,8 @@ export interface MemoryImportPreview {
 
 export type MemoryTab =
   | 'overview'
+  | 'goals'
+  | 'diary'
   | 'episodic'
   | 'semantic'
   | 'working'
@@ -75,6 +78,7 @@ interface MemoryState {
   jobs: MemoryJob[]
   audit: MemoryAudit[]
   runs: MemoryRun[]
+  diary: MemoryDiaryEntry[]
   contextPreview: MemoryContextPreview | null
   contextLoading: boolean
   loading: boolean
@@ -130,6 +134,7 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
   jobs: [],
   audit: [],
   runs: [],
+  diary: [],
   contextPreview: null,
   contextLoading: false,
   loading: false,
@@ -155,17 +160,29 @@ export const useMemoryStore = create<MemoryState>((set, get) => ({
     try {
       const tab = get().tab
       let items: MemoryItem[]
+      if (tab === 'diary') {
+        const diary = await api.memoryDiary()
+        set({ diary, items: [], loading: false })
+        return
+      }
       if (tab === 'core') {
         items = await api.memoryCore()
       } else if (tab === 'prospective') {
         items = await api.memoryProspective()
       } else {
         const params = new URLSearchParams({ limit: '100' })
-        if (tab === 'archived') params.set('status', 'archived')
+        if (tab === 'goals') {
+          // Отдельный раздел целей (working) и задач (prospective).
+          params.set('limit', '200')
+          params.append('kind', 'working')
+          params.append('kind', 'prospective')
+        } else if (tab === 'archived') params.set('status', 'archived')
         else if (tab === 'candidates') params.set('status', 'candidate')
         else if (tab !== 'overview') params.set('kind', tab)
         const minImportance = get().minImportance
-        if (minImportance > 0) params.set('min_importance', minImportance.toFixed(2))
+        if (minImportance > 0 && tab !== 'goals') {
+          params.set('min_importance', minImportance.toFixed(2))
+        }
         items = await api.memoryList(params)
       }
       set({ items, loading: false })

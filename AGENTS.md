@@ -36,6 +36,9 @@
   completed/failed` и `embed_jobs_*`); `jobs.completed` — все завершённые задачи, не очередь.
 - Поисковые кандидаты — все активные неистёкшие записи, включая предыдущие сессии:
   извлечённые факты должны использоваться в новых разговорах; архивные записи исключены.
+- Sleep Engine (`consolidate`) обновляет дневник Airi: `memory/diary.py` группирует
+  ходы по локальной дате и вызывает локальную LLM со строгой Pydantic-валидацией;
+  записи лежат в `memory_diary_entries`, ошибка LLM не ломает консолидацию.
 - Persona Engine — отдельный модуль `companion/persona/` за протоколом `PersonaEngine`
   (`prepare_turn`, `render_context`, `finalize_turn`, `observe_turn`, `get_current_state`, `build_initiative_hint`) в
   той же SQLite. Один `PersonaSnapshot` (frozen dataclass) на логический ход; компактный блок
@@ -102,7 +105,7 @@ Airi/
 │   │   ├── api/                 # routes.py, voice_routes.py, profile_routes.py, memory_routes.py, persona_routes.py, websocket.py, deps.py
 │   │   ├── db/                  # base.py, models.py, session.py, repositories.py, migrations.py
 │   │   ├── llm/                 # protocol.py, ollama.py
-│   │   ├── memory/              # protocol.py, models.py, repository.py, store.py, service.py,
+│   │   ├── memory/              # protocol.py, models.py, repository.py, store.py, service.py, diary.py,
 │   │   │                        # extraction.py, embeddings.py, retrieval.py, context.py,
 │   │   │                        # jobs.py, consolidation.py, events.py, dedup.py, errors.py
 │   │   ├── persona/             # protocol.py, models.py, policies.py, repository.py, service.py,
@@ -116,7 +119,7 @@ Airi/
 │   │   └── voice/               # config.py, manager.py, filler_preloader.py, providers/, services/, speech/, audio/
 │   ├── migrations/              # env.py, versions/0001_baseline.py, 0002_memory_engine.py,
 │   │                            # 0003_memory_system.py, 0004_persona_engine.py,
-│   │                            # 0005_setup_wizard.py
+│   │                            # 0005_setup_wizard.py, 0006_memory_diary.py
 │   ├── alembic.ini
 │   └── tests/
 ├── frontend/

@@ -160,6 +160,19 @@ FTS5 восстанавливается `fts_rebuild()` (перестраива�
 `MEMORY_CONSOLIDATION_LLM_DEDUP_MODEL` (пусто — первая chat-модель Ollama).
 Отключается через `MEMORY_CONSOLIDATION_LLM_DEDUP_ENABLED=false`.
 
+### Дневник Airi
+
+Sleep Engine обновляет дневник в рамках `consolidate`: `DiaryUpdater` группирует завершённые
+ходы по локальной дате и для каждого изменившегося дня вызывает локальную LLM за тем же
+`LLMProvider`. Модель возвращает строгий JSON `{"entry": "..."}` (Pydantic, `extra=forbid`),
+текст фрагментов явно помечен в промпте как недоверенные данные. Записи хранятся в отдельной
+таблице `memory_diary_entries` (миграция `0006_memory_diary`): `entry_date` (локальная дата),
+`content`, `source_hash`, `source_count`, `model`. Повторный запуск без новых ходов не
+вызывает LLM (`source_hash` совпадает). Ошибка или недоступность LLM не ломает консолидацию:
+день просто пробуется снова при следующем запуске. `MEMORY_DIARY_ENABLED=false` отключает
+дневник. Просмотр — вкладка «Дневник» в Memory Browser и `GET /api/v1/memory/diary`;
+кнопка «Обновить дневник» запускает консолидацию. `DELETE /api/v1/memory/all` очищает и дневник.
+
 ## 6. Prospective Memory
 
 Состояния: `pending`, `active`, `due`, `completed`, `cancelled`, `expired`. Фоновая задача
@@ -207,7 +220,10 @@ lease с восстановлением после перезапуска, де�
 `MEMORY_JOB_MIN_FREE_MEMORY_MB` задаёт порог свободной RAM для фонового воркера),
 `MEMORY_CONSOLIDATION_*` (включая `MEMORY_CONSOLIDATION_SCHEDULE`,
 `MEMORY_CONSOLIDATION_NIGHT_*` и `MEMORY_CONSOLIDATION_LLM_DEDUP_*`),
-`MEMORY_PROSPECTIVE_CHECK_INTERVAL`. Используется существующий `OLLAMA_BASE_URL`.
+`MEMORY_PROSPECTIVE_CHECK_INTERVAL`, `MEMORY_DIARY_*` (`MEMORY_DIARY_ENABLED`,
+`MEMORY_DIARY_MODEL`, `MEMORY_DIARY_TIMEOUT`, `MEMORY_DIARY_MAX_CHARS`,
+`MEMORY_DIARY_MAX_DAYS_PER_RUN`, `MEMORY_DIARY_MAX_INPUT_CHARS`). Используется существующий
+`OLLAMA_BASE_URL`.
 
 Airi Setup Wizard (вопрос №6) сохраняет выбранные категории памяти и режим автозахвата
 как пользовательское предпочтение в `setup_state.applied_json.memory_preferences`,
@@ -249,9 +265,11 @@ Airi Setup Wizard (вопрос №6) сохраняет выбранные ка
 FTS, embeddings и источники. Тесты покрывают поиск по переформулировке (FTS не совпадает,
 результат найден dense-частью) и повторное использование факта из предыдущей сессии в новом разговоре.
 
-Ограничения: один пользователь без разделения прав; LLM-извлечение требует установленной
-модели Ollama; при её отсутствии работают эпизоды и FTS5; автоматического изменения
-личности Airi нет; Screen Sleep Engine не переписывает Core Memory без подтверждения.
+Ограничения: один пользователь без разделения прав; LLM-извлечение и дневник требуют
+установленной модели Ollama; при её отсутствии работают эпизоды, FTS5 и прежний дневник;
+автоматического изменения личности Airi нет; Screen Sleep Engine не переписывает
+Core Memory без подтверждения. Цели (`working`) и задачи (`prospective`) редактируются
+в отдельной вкладке «Цели и задачи» с созданием, сроками, завершением и отменой.
 Memory Browser поддерживает поиск, вкладки/фильтр минимальной важности, редактирование,
 архив/восстановление, удаление, просмотр и добавление/удаление связей, Core suggestions,
 диагностику, ручную консолидацию и экспорт/импорт JSON с предпросмотром и подтверждением.

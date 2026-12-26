@@ -142,7 +142,8 @@ Backend: WebSocket handler ─ ChatService ─ LLMProvider (OllamaProvider)
 `backend/migrations/`) вместо `create_all`. Миграция `0001_baseline` создаёт три таблицы
 выше; `0002_memory_engine` и `0003_memory_system` добавляют таблицы памяти;
 `0004_persona_engine` — 9 таблиц Persona Engine; `0005_setup_wizard` — статус,
-версия схемы, черновик и применённые ответы Setup Wizard. Для уже существующей БД без
+версия схемы, черновик и применённые ответы Setup Wizard; `0006_memory_diary` — дневник
+Airi (`memory_diary_entries`). Для уже существующей БД без
 `alembic_version` выполняется `stamp 0001_baseline` — данные не удаляются и не
 пересоздаются. Перед изменением схемы делается резервная копия файла БД вручную.
 `compare_type=True` и `render_as_batch=True` включены для SQLite.
@@ -418,9 +419,13 @@ audit log, экспорт/импорт и WebSocket-события. Индекс
 разговоре, а релевантность определяют FTS5 + dense + RRF. Подробности —
 [MEMORY_SYSTEM.md](MEMORY_SYSTEM.md).
 
-Остаются запланированными: разделение пользователей и обновление дневника в Sleep Engine.
-Консолидация запускается периодически или по ночному расписанию
-(`MEMORY_CONSOLIDATION_SCHEDULE=nightly`) один раз за локальную дату.
+Sleep Engine обновляет дневник Airi: `DiaryUpdater` группирует ходы по локальной дате и
+просит локальную LLM написать краткую запись дня со строгой JSON-валидацией; записи
+хранятся в `memory_diary_entries` и не вызывают LLM повторно без новых ходов. Ошибка LLM
+не ломает консолидацию. Memory Browser получил вкладки «Цели и задачи» (цели `working` и
+задачи `prospective` с созданием, сроками и статусами) и «Дневник». Остаётся
+запланированным: разделение пользователей. Консолидация запускается периодически или по
+ночному расписанию (`MEMORY_CONSOLIDATION_SCHEDULE=nightly`) один раз за локальную дату.
 
 ## ResourceCoordinator (реализован)
 

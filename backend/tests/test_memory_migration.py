@@ -25,6 +25,7 @@ REQUIRED_TABLES = {
     "memory_audit_log",
     "memory_suggestions",
     "memory_consolidation_runs",
+    "memory_diary_entries",
     "background_jobs",
     "memory_fts",
     "persona_identity",
@@ -58,7 +59,7 @@ async def test_fresh_database_gets_all_tables(tmp_path: Path) -> None:
     database = Database(f"sqlite+aiosqlite:///{path}")
     await database.init()
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0005_setup_wizard"
+    assert version(path) == "0006_memory_diary"
     await database.close()
 
 
@@ -78,7 +79,7 @@ async def test_legacy_database_is_stamped_without_data_loss(tmp_path: Path) -> N
     upgraded = Database(url)
     await upgraded.init()
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0005_setup_wizard"
+    assert version(path) == "0006_memory_diary"
     assert await SessionRepository(upgraded).get(session_id) is not None
     await upgraded.close()
 
@@ -101,6 +102,7 @@ async def test_downgrade_and_upgrade_keep_application_tables(tmp_path: Path) -> 
         "memory_audit_log",
         "memory_suggestions",
         "memory_consolidation_runs",
+        "memory_diary_entries",
         "memory_fts",
         "background_jobs",
         "persona_identity",
@@ -118,7 +120,7 @@ async def test_downgrade_and_upgrade_keep_application_tables(tmp_path: Path) -> 
 
     command.upgrade(_config(url), "head")
     assert REQUIRED_TABLES <= tables(path)
-    assert version(path) == "0005_setup_wizard"
+    assert version(path) == "0006_memory_diary"
 
 
 def test_unsupported_dialect_is_rejected() -> None:
