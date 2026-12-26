@@ -15,6 +15,8 @@ class SystemResources:
     available_memory_mb: float | None = None
     load_per_cpu: float | None = None
     gpu_load_percent: float | None = None
+    gpu_memory_used_mb: float | None = None
+    gpu_memory_total_mb: float | None = None
 
 
 class SystemProbe(Protocol):
@@ -54,6 +56,48 @@ def gpu_load_percent() -> float | None:
     return max(values) if values else None
 
 
+def gpu_memory_usage_mb() -> tuple[float | None, float | None]:
+    """Занятая и полная память GPU из NVIDIA tooling или Linux DRM, если доступна."""
+    try:
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            check=True,
+            text=True,
+            timeout=1.0,
+        )
+        pairs = []
+        for line in result.stdout.splitlines():
+            parts = [part.strip() for part in line.split(",")]
+            if len(parts) != 2 or any(part.lower() == "n/a" for part in parts):
+                continue
+            try:
+                pairs.append((float(parts[0]), float(parts[1])))
+            except ValueError:
+                continue
+        if pairs:
+            used, total = max(pairs, key=lambda pair: pair[1])
+            return used, total
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+    pairs = []
+    for device in Path("/sys/class/drm").glob("card*/device"):
+        try:
+            used = float((device / "mem_info_vram_used").read_text(encoding="ascii"))
+            total = float((device / "mem_info_vram_total").read_text(encoding="ascii"))
+        except (OSError, ValueError):
+            continue
+        pairs.append((used / (1024 * 1024), total / (1024 * 1024)))
+    if pairs:
+        return max(pairs, key=lambda pair: pair[1])
+    return None, None
+
+
 def available_memory_mb() -> float | None:
     try:
         available_kb = next(
@@ -80,18 +124,24 @@ class LinuxSystemProbe:
         self._gpu_cache_seconds = gpu_cache_seconds
         self._gpu_at: float = 0.0
         self._gpu_value: float | None = None
+        self._gpu_memory: tuple[float | None, float | None] = (None, None)
 
     def _cached_gpu_load(self) -> float | None:
         now = time.monotonic()
         if self._gpu_at and now - self._gpu_at < self._gpu_cache_seconds:
             return self._gpu_value
         self._gpu_value = gpu_load_percent()
+        self._gpu_memory = gpu_memory_usage_mb()
         self._gpu_at = now
         return self._gpu_value
 
     def read(self) -> SystemResources:
+        gpu_load = self._cached_gpu_load()
+        used, total = self._gpu_memory
         return SystemResources(
             available_memory_mb=available_memory_mb(),
             load_per_cpu=load_per_cpu(),
-            gpu_load_percent=self._cached_gpu_load(),
+            gpu_load_percent=gpu_load,
+            gpu_memory_used_mb=used,
+            gpu_memory_total_mb=total,
         )

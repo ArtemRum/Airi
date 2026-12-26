@@ -11,10 +11,13 @@ from companion.db.repositories import MessageRepository, SessionRepository
 from companion.db.session import Database
 from companion.llm.protocol import LLMProvider
 from companion.resources.coordinator import ResourceCoordinator
+from companion.resources.models import ModelLifecycle
 from companion.schemas.chat import (
     HealthResponse,
+    LoadedOllamaModel,
     MessageRead,
     ModelInfo,
+    ModelStatus,
     OllamaHealth,
     ResourceStatus,
     SessionCreate,
@@ -38,9 +41,28 @@ async def health(
     resources = (
         ResourceStatus(**asdict(coordinator.snapshot())) if coordinator is not None else None
     )
+    lifecycle = getattr(request.app.state, "model_lifecycle", None)
+    models = None
+    if isinstance(lifecycle, ModelLifecycle):
+        snapshot = lifecycle.status
+        models = ModelStatus(
+            ollama=[
+                LoadedOllamaModel(
+                    name=item.name,
+                    size_mb=item.size_mb,
+                    vram_mb=item.vram_mb,
+                    expires_at=item.expires_at,
+                )
+                for item in snapshot.ollama
+            ],
+            qwen_loaded=snapshot.qwen.loaded,
+            qwen_mode=snapshot.qwen.mode,
+            unloads=snapshot.unloads,
+        )
     return HealthResponse(
         ollama=OllamaHealth(available=available, base_url=settings.ollama_base_url),
         resources=resources,
+        models=models,
     )
 
 

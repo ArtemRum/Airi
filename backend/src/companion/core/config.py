@@ -101,6 +101,10 @@ class Settings(BaseSettings):
 
     # Координация активного диалога и фоновых задач
     resource_coordinator_enabled: bool = True
+    # Выгрузка моделей Ollama и Qwen3-TTS после полного простоя
+    resource_model_lifecycle_enabled: bool = True
+    resource_model_idle_unload_seconds: float = 900.0
+    resource_model_check_interval_seconds: float = 30.0
 
     # Фоновая очередь задач (SQLite, без внешнего брокера)
     memory_job_enabled: bool = True

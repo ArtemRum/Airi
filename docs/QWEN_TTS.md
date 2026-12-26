@@ -127,11 +127,15 @@ QWEN_TTS_LIBRARY_PATH="$(realpath ./libqwen-abi5-vulkan.so)" \
 curl -fsS http://127.0.0.1:8765/health | python -m json.tool
 ```
 
-В ответе должны быть `status: ok`, `mode: base`, `backend: vulkan` и путь к Base Talker.
+В ответе должны быть `status: ok`, `model_loaded: true`, `mode: base`, `backend: vulkan` и путь к Base Talker.
 
 ## HTTP-протокол
 
-- `GET /health` — активная модель, режим, Vulkan-библиотека, каталоги профилей и fillers.
+- `GET /health` — всегда HTTP 200, если сервис жив; `model_loaded` показывает, загружена ли
+  Talker-модель, также отдаются режим, Vulkan-библиотека, каталоги профилей и fillers.
+- `POST /unload` — выгрузить единственную модель и освободить память; HTTP 200
+  `status: unloaded` или `idle`, HTTP 409 `status: busy`, если идёт синтез или генерация
+  филлера. Следующий `/stream` или `/design` загружает модель заново.
 - `GET /profiles` — список корректных Base-профилей (`id`, `name`). Попутно сверяет manifest и подпись профиля в каждой папке вставок, удаляя устаревшие WAV.
 - `POST /profiles/create` — сохранить одобренный mono PCM16/24 kHz WAV как новый Base-профиль;
   запрос содержит `profile_id`, `name`, `description`, `reference_text` и

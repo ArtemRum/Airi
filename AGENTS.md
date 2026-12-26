@@ -55,8 +55,12 @@
   ожидании. Фоновые задачи имеют приоритеты `high` (`extract_turn`, `embed_item`),
   `background` (`consolidate`, `prospective_check`) и `opportunistic` (филлеры); начало
   диалога прерывает текущую preemptible-задачу (`BackgroundPreempted`), `JobRunner`
-  возвращает её в очередь через `release_job` без расхода попытки. `RESOURCE_COORDINATOR_ENABLED=false`
-  возвращает прежнее поведение; снимок доступен в `/api/v1/health` (`resources`).
+  возвращает её в очередь через `release_job` без расхода попытки. `ModelLifecycle`
+  (`resources/models.py`) наблюдает загруженные модели Ollama (`/api/ps`) и Qwen3-TTS
+  (`/health`) и после полного простоя (`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS`) выгружает их
+  (`keep_alive: 0`, runtime `/unload`); очередь памяти и активный диалог выгрузку блокируют.
+  Снимок доступен в `/api/v1/health` (`resources`, `models`); `RESOURCE_COORDINATOR_ENABLED=false`
+  возвращает прежнее поведение.
 - Airi Setup Wizard — отдельный модуль `companion/setup/` (каталог вопросов, Capability
   Registry, детерминированное `mapping.py`, таблица `setup_state` миграции `0005`),
   пользовательский интерфейс для настройки Persona Engine и пожеланий, а не параллельная

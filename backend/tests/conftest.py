@@ -20,6 +20,7 @@ def settings(tmp_path: Path) -> Settings:
         system_prompt="Ты — тестовый компаньон.",
         health_check_timeout=0.2,
         voice_enabled=False,
+        resource_model_lifecycle_enabled=False,
     )
 
 

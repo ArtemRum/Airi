@@ -39,8 +39,18 @@ Frontend в dev-режиме обращается к тому же префик�
     "last_probe": {
       "available_memory_mb": 8192.0,
       "load_per_cpu": 0.25,
-      "gpu_load_percent": 12.0
+      "gpu_load_percent": 12.0,
+      "gpu_memory_used_mb": 1024.0,
+      "gpu_memory_total_mb": 8192.0
     }
+  },
+  "models": {
+    "ollama": [
+      {"name": "qwen3.5:4b", "size_mb": 5410.2, "vram_mb": 0.0, "expires_at": "2026-12-26T15:05:05Z"}
+    ],
+    "qwen_loaded": true,
+    "qwen_mode": "base",
+    "unloads": 0
   }
 }
 ```
@@ -50,8 +60,13 @@ Frontend в dev-режиме обращается к тому же префик�
 единственного фонового слота (`memory` / `filler`), `background_priority` — его приоритет
 (`high` / `background` / `opportunistic`), `waiting` — типы задач, ожидающих слот,
 `preemptions` — сколько раз фоновая задача была прервана началом диалога,
-`blocked_reason` — причину последнего или текущего отказа доступа. Проверка Ollama
-выполняется с коротким таймаутом (`HEALTH_CHECK_TIMEOUT`).
+`blocked_reason` — причину последнего или текущего отказа доступа. Поля `gpu_memory_*`
+равны `null`, если драйвер не отдаёт память GPU. `models` показывает загруженные модели
+Ollama и Qwen3-TTS и счётчик выгрузок после простоя; `models` отсутствует (`null`), если
+`RESOURCE_MODEL_LIFECYCLE_ENABLED=false` или координатор выключен. Проверка Ollama
+выполняется с коротким таймаутом (`HEALTH_CHECK_TIMEOUT`). После
+`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS` (по умолчанию 900 с) полного простоя модели
+выгружаются; следующий запрос загружает их заново.
 
 ### GET /api/v1/models
 

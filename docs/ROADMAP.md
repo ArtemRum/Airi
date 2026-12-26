@@ -66,10 +66,13 @@ TTS/STT и интерактивный поиск памяти никогда н�
 `extract_turn`/`embed_item`, `background` для `consolidate`/`prospective_check`,
 `opportunistic` для филлеров) и preemption: начало диалога прерывает текущую preemptible
 задачу (`BackgroundPreempted`), а `JobRunner` возвращает её в очередь без расхода попытки.
-Снимок — в `GET /api/v1/health` (`resources`), отключение —
-`RESOURCE_COORDINATOR_ENABLED=false`. Не реализовано: управление загрузкой/выгрузкой
-моделей и VRAM, лимиты CPU/RAM по процессам; native `_synthesis_lock` TTS runtime остаётся
-страховкой от гонки с генерацией филлеров. Подробности — [ARCHITECTURE.md](ARCHITECTURE.md).
+Снимок — в `GET /api/v1/health` (`resources`, `models`), отключение —
+`RESOURCE_COORDINATOR_ENABLED=false`. `ModelLifecycle` (`resources/models.py`) наблюдает
+загруженные модели Ollama и Qwen3-TTS, читает память GPU и после полного простоя
+(`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS`, по умолчанию 900 с) выгружает модели; очередь
+памяти и активный диалог выгрузку блокируют. Не реализовано: лимиты CPU/RAM по процессам,
+автоматический VAD-порог; native `_synthesis_lock` TTS runtime остаётся страховкой от гонки
+с генерацией филлеров. Подробности — [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Full System Validation — исправления (2026-12-25)
 

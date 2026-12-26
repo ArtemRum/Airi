@@ -419,7 +419,7 @@ audit log, экспорт/импорт и WebSocket-события. Индекс
 
 ## ResourceCoordinator (реализован)
 
-Отдельный модуль `companion/resources/` (`coordinator.py`, `system.py`) без новой БД и
+Отдельный модуль `companion/resources/` (`coordinator.py`, `system.py`, `models.py`) без новой БД и
 внешних брокеров. Он решает одну задачу: активный диалог и голос не должны конкурировать
 с фоновыми задачами за Ollama, CPU и RAM.
 
@@ -445,11 +445,20 @@ audit log, экспорт/импорт и WebSocket-события. Индекс
   фоновая задача памяти или нагрузка превышает `SPEECH_FILLER_PREGEN_*`, попытка
   пропускается без очереди. Оппортунистическая задача также прерывается началом диалога и
   повторяется на следующей итерации.
-- Снимок состояния возвращается в `GET /api/v1/health` (`resources`): `background_kind`,
-  `background_priority`, `waiting`, `preemptions`, `blocked_reason`. При
+- `ModelLifecycle` (`resources/models.py`) читает загруженные модели Ollama (`GET /api/ps`)
+  и Qwen3-TTS (`GET /health`, поле `model_loaded`) и после полного простоя
+  (`RESOURCE_MODEL_IDLE_UNLOAD_SECONDS`, по умолчанию 900 с) выгружает их: Ollama через
+  `/api/generate` с `keep_alive: 0`, Qwen runtime через `POST /unload`. Выгрузка не
+  выполняется, если есть foreground, фоновый слот, ожидающие задачи или готовая очередь
+  памяти. Следующий запрос загружает модель заново у провайдера. VRAM/RAM GPU читаются в
+  `SystemResources` (`gpu_memory_used_mb`, `gpu_memory_total_mb`) из NVIDIA/DRM, если доступно.
+- Снимок состояния возвращается в `GET /api/v1/health`: `resources` (`background_kind`,
+  `background_priority`, `waiting`, `preemptions`, `blocked_reason`) и `models` (загруженные
+  модели Ollama, флаг и режим Qwen, счётчик выгрузок). При
   `RESOURCE_COORDINATOR_ENABLED=false` координатор не подключается и сохраняется прежнее
-  поведение. Управление загрузкой/выгрузкой моделей и VRAM пока не входит в координатор;
-  native `_synthesis_lock` TTS runtime остаётся страховкой от гонки с филлером.
+  поведение; `RESOURCE_MODEL_LIFECYCLE_ENABLED=false` отключает только выгрузку моделей.
+  Управление лимитами CPU/RAM по процессам пока не входит в координатор; native
+  `_synthesis_lock` TTS runtime остаётся страховкой от гонки с филлером.
 
 ## Airi Setup Wizard
 

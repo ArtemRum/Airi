@@ -26,11 +26,26 @@ class ResourceStatus(BaseModel):
     last_probe: dict[str, float | None] | None = None
 
 
+class LoadedOllamaModel(BaseModel):
+    name: str
+    size_mb: float | None = None
+    vram_mb: float | None = None
+    expires_at: str | None = None
+
+
+class ModelStatus(BaseModel):
+    ollama: list[LoadedOllamaModel] = Field(default_factory=list)
+    qwen_loaded: bool = False
+    qwen_mode: str | None = None
+    unloads: int = 0
+
+
 class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
     app: str = "companion"
     ollama: OllamaHealth
     resources: ResourceStatus | None = None
+    models: ModelStatus | None = None
 
 
 class ModelInfo(BaseModel):

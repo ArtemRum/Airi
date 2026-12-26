@@ -39,6 +39,7 @@ def persona_settings(tmp_path: Path) -> Settings:
         database_url=f"sqlite+aiosqlite:///{tmp_path / 'persona.db'}",
         system_prompt="Ты — тестовый компаньон.",
         voice_enabled=False,
+        resource_model_lifecycle_enabled=False,
     )
 
 

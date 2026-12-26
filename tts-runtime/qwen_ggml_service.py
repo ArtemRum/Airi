@@ -221,6 +221,21 @@ def load_runtime(mode: str = "base") -> None:
             _load_voice_profile(_profile_id(DEFAULT_PROFILE_ID))
 
 
+def _unload_runtime() -> None:
+    """Release the single native context; the next request loads it again."""
+    global _tts, _runtime_mode, _talker_path, _codec_path
+    previous = _tts
+    _tts = None
+    _runtime_mode = None
+    _talker_path = None
+    _codec_path = None
+    _voice_refs.clear()
+    if previous is not None:
+        previous.close()
+        del previous
+    gc.collect()
+
+
 
 def _mark_user_request_started() -> None:
     global _user_requests_pending, _last_user_activity
@@ -701,9 +716,10 @@ class QwenHandler(BaseHTTPRequestHandler):
             self._json(404, {"error": "not_found"})
             return
         self._json(
-            200 if _tts is not None else 503,
+            200,
             {
-                "status": "ok" if _tts is not None else "not_ready",
+                "status": "ok",
+                "model_loaded": _tts is not None,
                 "backend": BACKEND,
                 "use_fa": USE_FA,
                 "mode": _runtime_mode,
@@ -717,6 +733,30 @@ class QwenHandler(BaseHTTPRequestHandler):
         )
 
     def do_POST(self) -> None:  # noqa: N802
+        if self.path == "/unload":
+            # Выгрузка только при отсутствии активных запросов: если идёт синтез
+            # или генерация филлера, модель останется загруженной до следующей попытки.
+            if not _synthesis_lock.acquire(blocking=False):
+                self._json(409, {"status": "busy"})
+                return
+            try:
+                with _request_state_lock:
+                    pending = _user_requests_pending
+                if pending:
+                    self._json(409, {"status": "busy"})
+                    return
+                if _tts is None:
+                    self._json(200, {"status": "idle"})
+                    return
+                _unload_runtime()
+                LOGGER.info("Qwen GGUF model unloaded to free memory")
+                self._json(200, {"status": "unloaded"})
+            except Exception:
+                LOGGER.exception("Could not unload Qwen runtime")
+                self._json(503, {"error": "unload_failed"})
+            finally:
+                _synthesis_lock.release()
+            return
         if self.path == "/profiles/create":
             try:
                 length = int(self.headers.get("Content-Length", "0"))

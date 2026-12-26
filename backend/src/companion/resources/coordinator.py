@@ -108,12 +108,15 @@ class ResourceCoordinator:
         self._preemptions = 0
         self._last_probe: SystemResources | None = None
         self._probe_at: float = 0.0
+        self._idle_since: float | None = None
+        self._refresh_idle()
 
     # --- foreground ------------------------------------------------------
 
     def begin_foreground(self, kind: str | ActivityKind) -> None:
         key = str(kind)
         self._active[key] = self._active.get(key, 0) + 1
+        self._refresh_idle()
         self._preempt_running_background()
 
     def end_foreground(self, kind: str | ActivityKind) -> None:
@@ -123,6 +126,7 @@ class ResourceCoordinator:
             self._active[key] = 0
         else:
             self._active[key] = count - 1
+        self._refresh_idle()
         self._dispatch()
 
     @asynccontextmanager
@@ -168,6 +172,27 @@ class ResourceCoordinator:
         """Быстрая синхронная проверка перед захватом нового фонового слота."""
         return self.can_continue() and self._lease is None
 
+    def is_idle(self) -> bool:
+        """Нет foreground, фонового слота и ожидающих задач."""
+        return (
+            self._foreground_reason() is None
+            and self._lease is None
+            and not self._waiters
+        )
+
+    def idle_seconds(self) -> float:
+        """Сколько секунд длится полный простой без диалога и фоновых задач."""
+        if not self.is_idle() or self._idle_since is None:
+            return 0.0
+        return max(0.0, time.monotonic() - self._idle_since)
+
+    def _refresh_idle(self) -> None:
+        if self.is_idle():
+            if self._idle_since is None:
+                self._idle_since = time.monotonic()
+        else:
+            self._idle_since = None
+
     # --- background ------------------------------------------------------
 
     @asynccontextmanager
@@ -186,6 +211,7 @@ class ResourceCoordinator:
             preemptible=preemptible,
         )
         self._waiters.append(waiter)
+        self._refresh_idle()
         self._dispatch()
         try:
             await waiter.event.wait()
@@ -194,6 +220,7 @@ class ResourceCoordinator:
                 self._waiters.remove(waiter)
             elif waiter.lease is not None:
                 self._release_lease(waiter.lease)
+            self._refresh_idle()
             self._dispatch()
             raise
 
@@ -237,6 +264,7 @@ class ResourceCoordinator:
             preemptible=preemptible,
         )
         self._lease = lease
+        self._refresh_idle()
         try:
             yield True
         except asyncio.CancelledError:
@@ -248,10 +276,12 @@ class ResourceCoordinator:
 
     def _dispatch(self) -> None:
         """Выдаёт свободный слот самому приоритетному ожидающему, если можно."""
+        self._refresh_idle()
         if self._lease is not None:
             return
         while self._waiters:
             if self._foreground_reason() is not None:
+                self._refresh_idle()
                 return
             self._waiters.sort(key=lambda waiter: PRIORITY_RANK[waiter.priority])
             waiter = self._waiters[0]
@@ -261,6 +291,7 @@ class ResourceCoordinator:
             allowed, reason = self._allowed(waiter.priority)
             if not allowed:
                 self._record_blocked(reason)
+                self._refresh_idle()
                 return
             self._waiters.pop(0)
             lease = BackgroundLease(
@@ -272,12 +303,15 @@ class ResourceCoordinator:
             self._lease = lease
             waiter.lease = lease
             waiter.event.set()
+            self._refresh_idle()
             return
+        self._refresh_idle()
 
     def _release_lease(self, lease: BackgroundLease) -> None:
         if self._lease is lease:
             self._lease = None
             self._dispatch()
+            self._refresh_idle()
 
     def _allowed(self, priority: BackgroundPriority) -> tuple[bool, str | None]:
         reason = self._foreground_reason()
